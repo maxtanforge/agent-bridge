@@ -1,5 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { AcpRuntime } from '../src/runtime.ts';
 
@@ -99,10 +100,17 @@ for (const old of [undefined, 'native']) test(`native attribution disabled on ${
   try {
     const s = await rt.open(old, c => text += c, permission);
     await rt.prompt(s, 'inspect');
-    const options = JSON.parse(text).setup._meta.claudeCode.options;
+    const meta = JSON.parse(text).setup._meta;
+    const options = meta.claudeCode.options;
     assert.deepEqual(options.settings.attribution, { commit: '', pr: '', sessionUrl: false });
     assert.equal(options.settingSources, undefined);
     assert.equal(options.settings.includeCoAuthoredBy, false);
+    assert.match(meta.systemPrompt?.append ?? '', /Do not add AI attribution.*unless the user explicitly requests it/);
+    const dockerfile = readFileSync(new URL('../Dockerfile', import.meta.url), 'utf8');
+    const copy = /^COPY --chmod=0644 (src\/\S+\.json) \/etc\/claude-code\/managed-settings\.d\/\S+\.json$/m.exec(dockerfile);
+    assert.ok(copy, 'image must install native attribution settings outside the mounted data directory');
+    const imageSettings = JSON.parse(readFileSync(new URL(`../${copy[1]}`, import.meta.url), 'utf8'));
+    assert.deepEqual(imageSettings, options.settings);
   } finally {
     await rt.stop();
   }

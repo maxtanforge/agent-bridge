@@ -51,7 +51,7 @@ Adapter 保留原生 `user/project/local` 设置加载来源，因此项目的 `
 
 ## 默认关闭提交署名
 
-每次新建和恢复会话通过 SDK settings 设置：
+Bridge 每次新建或恢复会话时传入这份 SDK 设置。镜像也把同一份配置安装到 `/etc/claude-code/managed-settings.d/10-agentbridge-attribution.json`，供容器内直接运行的 Claude CLI 读取。配置位于数据卷之外，复用已有 `/data` 卷时也会应用。
 
 ```json
 {
@@ -60,7 +60,7 @@ Adapter 保留原生 `user/project/local` 设置加载来源，因此项目的 `
 }
 ```
 
-`includeCoAuthoredBy` 用于兼容旧版本，`attribution` 覆盖新版的提交、PR 和会话链接设置。不修改 Git user.name/user.email，不改写已存在提交，不覆盖用户的设置文件。配置字段依据 [Claude Code 设置参考](https://code.claude.com/docs/en/settings-reference#attribution)。原生设置控制默认行为，不会清除用户任务明确要求加入的文本。
+`includeCoAuthoredBy` 用于兼容旧版本，`attribution` 关闭新版的提交署名、PR 署名和会话链接。Bridge 在保留 Claude Code 原生系统提示的基础上补充这项约定，减少恢复会话时从旧上下文沿用署名。镜像的系统级配置优先于卷中对应的用户和项目设置。Git 作者、已有提交和卷中的配置文件保持原样。[Claude Code 设置参考](https://code.claude.com/docs/en/settings-reference#attribution) · [系统级配置](https://code.claude.com/docs/en/managed-settings)
 
 ## MCP 与执行限制
 

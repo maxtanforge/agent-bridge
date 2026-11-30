@@ -5,6 +5,7 @@ import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
 import { z } from 'zod';
 import { client, ndJsonStream, PROTOCOL_VERSION, type ClientConnection, CreateElicitationRequest, type SessionNotification } from '@agentclientprotocol/sdk/unstable';
+import attributionSettings from './claude-attribution.json' with { type: 'json' };
 import type { Runtime, RuntimeHooks, RuntimeOptions, AgentQuestion, PromptAttachment } from './types.ts';
 import { version } from './version.ts';
 import { ClaudeBackground } from './claude-background.ts';
@@ -161,16 +162,22 @@ export class AcpRuntime implements Runtime {
     const opts = () => ({ cancellationSignal: signal ? AbortSignal.any([signal, AbortSignal.timeout(30000)]) : AbortSignal.timeout(30000), stopWaitingOnCancel: true });
     const sessionParams = {
       cwd: this.cwd, mcpServers: this.options.mcpServers ?? [],
-      _meta: { claudeCode: {
-        emitRawSDKMessages: BackgroundMessages,
-        options: {
-          allowDangerouslySkipPermissions: true,
-          // Adapter retains its native user/project/local settingSources defaults.
-          settings: { includeCoAuthoredBy: false, attribution: { commit: '', pr: '', sessionUrl: false } },
-          ...(this.options.maxTurns === undefined ? {} : { maxTurns: this.options.maxTurns }),
-          ...(this.options.maxBudgetUsd === undefined ? {} : { maxBudgetUsd: this.options.maxBudgetUsd }),
+      _meta: {
+        // A resumed conversation may contain examples of older signed commits.
+        systemPrompt: {
+          append: 'Do not add AI attribution to Git commit messages or pull request bodies unless the user explicitly requests it. This includes Claude co-author trailers, generated-by footers, and Claude session links. Keep the configured Git author identity.',
         },
-      } },
+        claudeCode: {
+          emitRawSDKMessages: BackgroundMessages,
+          options: {
+            allowDangerouslySkipPermissions: true,
+            // Adapter retains its native user/project/local settingSources defaults.
+            settings: attributionSettings,
+            ...(this.options.maxTurns === undefined ? {} : { maxTurns: this.options.maxTurns }),
+            ...(this.options.maxBudgetUsd === undefined ? {} : { maxBudgetUsd: this.options.maxBudgetUsd }),
+          },
+        },
+      },
     };
     try {
       signal?.throwIfAborted();

@@ -111,7 +111,7 @@ ALLOWED_USERS=ou_your_user
 
 没有待答问题且本人任务执行中，普通文字默认引导当前会话；`/steer <要求>` 可显式绕过表单路由，但不会替代表单回答。准备期间和连续补充按顺序暂存，最多 20 条，`/status` 显示待投递数量，`/cancel` 一并停止当前任务和这些补充。该缓冲不是 `/queue` 的独立任务队列，重启不自动重放。支持在执行中补充图片和文本附件，继续使用相同下载及能力限制。`injected` 才确认投递；明确返回 `promptRequired` 则自动在同一会话继续下一轮，无需重发。超时或断线结果未知时不重发；其他会话不能引导。取消或异常结束时未投递补充会被丢弃并在结果中说明。补充及后续轮次不重置原任务总时限。
 
-Claude 的 `CLAUDE.md`、Skills、Hooks、子 Agent 和已配置插件继续使用原生项目设置。可用 `CLAUDE_RUNTIME_CONFIG` 指定 MCP 与执行限制的 JSON 文件，两个 Compose 已映射该路径；默认传入 `includeCoAuthoredBy: false` 和空的 commit/pr attribution，同时关闭会话链接，不修改 Git 作者信息。格式、凭据管理和能力边界见[Claude 原生能力](claude-capabilities.md)。
+Claude 的 `CLAUDE.md`、Skills、Hooks、子 Agent 和已配置插件继续使用原生项目设置。可用 `CLAUDE_RUNTIME_CONFIG` 指定 MCP 与执行限制的 JSON 文件，两个 Compose 已映射该路径。Bridge 会话和容器中的 Claude CLI 默认关闭提交署名、PR 署名和会话链接，Git 作者信息保持原样。格式、凭据管理和能力边界见[Claude 原生能力](claude-capabilities.md)。
 
 ## 回复方式
 
