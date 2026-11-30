@@ -4,6 +4,15 @@ Release Please 根据 Conventional Commits 在发布 PR 中维护此文件，版
 
 首个版本为 `package.json` 中的 `0.1.0`，对应 Git 标签 `v0.1.0` 和镜像标签 `0.1.0`。以下为接入版本管理时的能力记录，正式发布条目由 Release Please 在发布 PR 中生成。
 
+## [0.5.3](https://github.com/maxtanforge/agent-bridge/compare/v0.5.2...v0.5.3) (2026-11-30)
+
+
+### Bug Fixes
+
+* disable Claude attribution in Docker images ([d882309](https://github.com/maxtanforge/agent-bridge/commit/d8823097b7413f76a0c4a09887451a97ca02550a))
+* handle Feishu path answers and retry card cleanup ([cac78a3](https://github.com/maxtanforge/agent-bridge/commit/cac78a3f128c0f8eaa603fff1e8111ee50a29097))
+* harden background tasks, recovery and releases ([168c0d1](https://github.com/maxtanforge/agent-bridge/commit/168c0d1193acdbbddbe93aa24b1b276037981a53))
+
 ## [0.5.2](https://github.com/maxtanforge/agent-bridge/compare/v0.5.1...v0.5.2) (2026-11-19)
 
 
