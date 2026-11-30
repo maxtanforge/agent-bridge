@@ -275,6 +275,66 @@ test('reply-to question messages select the right request and expired replies ne
   } finally { await f.close(); }
 });
 
+test('an unmentioned group question reference only admits conversational answers from the owner', async () => {
+  const f = fixture();
+  f.bridge.channel.question = async (_m, text) => { f.sent.push(text); return 'question-message'; };
+  const running = f.bridge.handle(message);
+  try {
+    await nextTurn();
+    const answer = f.hooks().onQuestion!({ sessionId: 'native', message: 'Path', requestedSchema: {
+      type: 'object', properties: { path: { type: 'string' } } } });
+    await nextTurn();
+    const id = /\/answer ([\w-]+)/.exec(f.sent.at(-1)!)![1];
+    const reply = { ...message, replyTo: 'question-message' };
+    const before = f.sent.length;
+    for (const [index, text] of ['/status', '/steer guide', '/queue do work', '/review', '/tmp/path', `/answer ${id} /wrong`].entries()) {
+      await f.bridge.handle({ ...reply, id: `unmentioned-${index}`, unmentioned: true, text });
+    }
+    await f.bridge.handle({ ...reply, id: 'wrong-owner', unmentioned: true, user: 'v', text: 'wrong' });
+    assert.equal(f.sent.length, before);
+    assert.equal(f.db.db.prepare("SELECT count(*) AS n FROM tasks WHERE status='queued'").get()!.n, 0);
+    assert.deepEqual(f.steered, []);
+
+    const followups: string[] = [];
+    f.runtime.prompt = async (_session, text) => { followups.push(text); return 'end_turn'; };
+    await f.bridge.handle({ ...reply, id: 'addressed-slash-path', text: '/tmp/path' });
+    assert.match(f.sent.at(-1)!, /已接收/);
+    await f.bridge.handle({ ...reply, id: 'addressed-answer', text: `/answer ${id} /tmp/path` });
+    assert.deepEqual(await answer, { action: 'accept', content: { path: '/tmp/path' } });
+    f.finish(); await running;
+    assert.deepEqual(followups, ['/tmp/path']);
+  } finally { await f.close(); }
+});
+
+test('recognized stale question replies are rejected before a slash path can become work', async () => {
+  const f = fixture();
+  let n = 0;
+  f.bridge.channel.question = async () => `question-${++n}`;
+  const running = f.bridge.handle(message);
+  try {
+    await nextTurn();
+    const question = { sessionId: 'native', message: 'Choose', requestedSchema: { type: 'object' as const,
+      properties: { value: { type: 'string' } } } };
+    const stale = f.hooks().onQuestion!(question);
+    await nextTurn();
+    await f.bridge.handle({ ...message, id: 'settle-first', replyTo: 'question-1', text: 'first', unmentioned: true });
+    assert.deepEqual(await stale, { action: 'accept', content: { value: 'first' } });
+    const active = f.hooks().onQuestion!(question);
+    await nextTurn();
+    await f.bridge.handle({ ...message, id: 'stale-while-busy', replyTo: 'question-1', text: '/tmp/old' });
+    assert.match(f.sent.at(-1)!, /过期/);
+    await f.bridge.handle({ ...message, id: 'stale-unmentioned', replyTo: 'question-1', text: 'late', unmentioned: true });
+    assert.match(f.sent.at(-1)!, /过期/);
+    await f.bridge.handle({ ...message, id: 'settle-second', replyTo: 'question-2', text: 'second', unmentioned: true });
+    assert.deepEqual(await active, { action: 'accept', content: { value: 'second' } });
+    f.finish(); await running;
+    f.runtime.prompt = async () => { assert.fail('a stale reply must not start another prompt'); };
+    await f.bridge.handle({ ...message, id: 'stale-while-idle', replyTo: 'question-2', text: '/review' });
+    assert.match(f.sent.at(-1)!, /过期/);
+    assert.equal(f.db.db.prepare('SELECT count(*) AS n FROM tasks').get()!.n, 1);
+  } finally { await f.close(); }
+});
+
 test('group replies to the latest draft and questions reminder stay associated with the same form', async () => {
   const f = fixture(); const running = f.bridge.handle(message); let n = 0;
   f.bridge.channel.question = async (_m, text) => { f.sent.push(text); return `form-${++n}`; };

@@ -9,13 +9,13 @@ test('application name is optional, trims whitespace and keeps the default for b
   assert.equal(baseConfigSchema.parse({ ...valid, FEISHU_APP_NAME: ' 项目助手 ' }).FEISHU_APP_NAME, '项目助手');
 });
 test('long tasks default to two hours and accept overrides up to one day', () => {
-  const valid = { FEISHU_APP_ID: 'a', FEISHU_APP_SECRET: 's', FEISHU_BOT_OPEN_ID: 'b', ALLOWED_USERS: 'u', WORKSPACE_ROOT: '.', ANTHROPIC_BASE_URL: 'https://gateway.example.com' };
+  const valid = { FEISHU_APP_ID: 'cli_0123456789abcdef', FEISHU_APP_SECRET: 's', FEISHU_BOT_OPEN_ID: 'b', ALLOWED_USERS: 'u', WORKSPACE_ROOT: '.', ANTHROPIC_BASE_URL: 'https://gateway.example.com' };
   assert.equal(configSchema.parse(valid).TASK_TIMEOUT_MS, 7200000);
   assert.equal(configSchema.parse({ ...valid, TASK_TIMEOUT_MS: '10800000' }).TASK_TIMEOUT_MS, 10800000);
   for (const value of ['0', '86400001', 'NaN']) assert.equal(configSchema.safeParse({ ...valid, TASK_TIMEOUT_MS: value }).success, false);
 });
 test('configuration fails closed for empty allowlist and invalid limits', () => {
-  const valid = { FEISHU_APP_ID: 'a', FEISHU_APP_SECRET: 's', FEISHU_BOT_OPEN_ID: 'b', ALLOWED_USERS: ' u , v ', WORKSPACE_ROOT: '.', ANTHROPIC_BASE_URL: 'https://gateway.example.com' };
+  const valid = { FEISHU_APP_ID: 'cli_0123456789abcdef', FEISHU_APP_SECRET: 's', FEISHU_BOT_OPEN_ID: 'b', ALLOWED_USERS: ' u , v ', WORKSPACE_ROOT: '.', ANTHROPIC_BASE_URL: 'https://gateway.example.com' };
   assert.deepEqual(configSchema.parse(valid).ALLOWED_USERS, ['u', 'v']);
   assert.deepEqual(configSchema.parse(valid).ADMIN_USERS, []);
   assert.equal(configSchema.safeParse({ ...valid, ALLOWED_USERS: ' , ' }).success, false);
@@ -23,7 +23,7 @@ test('configuration fails closed for empty allowlist and invalid limits', () => 
 });
 
 test('gateway is optional and validates a configured HTTP(S) URL', () => {
-  const required = { FEISHU_APP_ID: 'a', FEISHU_APP_SECRET: 's', FEISHU_BOT_OPEN_ID: 'b', ALLOWED_USERS: 'u', WORKSPACE_ROOT: '.' };
+  const required = { FEISHU_APP_ID: 'cli_0123456789abcdef', FEISHU_APP_SECRET: 's', FEISHU_BOT_OPEN_ID: 'b', ALLOWED_USERS: 'u', WORKSPACE_ROOT: '.' };
   for (const value of [undefined, '', '   ']) {
     assert.equal(configSchema.parse({ ...required, ANTHROPIC_BASE_URL: value }).ANTHROPIC_BASE_URL, undefined);
   }
@@ -32,6 +32,14 @@ test('gateway is optional and validates a configured HTTP(S) URL', () => {
   }
   for (const value of ['https://gateway.example.com/anthropic', 'http://gateway:8080']) {
     assert.equal(configSchema.parse({ ...required, ANTHROPIC_BASE_URL: ' ' + value + ' ' }).ANTHROPIC_BASE_URL, value);
+  }
+});
+
+test('Feishu App IDs must use the CLI prefix and 16 hexadecimal digits', () => {
+  const required = { FEISHU_APP_SECRET: 's', FEISHU_BOT_OPEN_ID: 'b', ALLOWED_USERS: 'u', WORKSPACE_ROOT: '.' };
+  assert.equal(configSchema.safeParse({ ...required, FEISHU_APP_ID: 'cli_0123456789ABCDEF' }).success, true);
+  for (const value of ['cli_0123456789abcde', 'cli_0123456789abcdeg', 'cli_0123456789abcdef\n', 'app_0123456789abcdef']) {
+    assert.equal(configSchema.safeParse({ ...required, FEISHU_APP_ID: value }).success, false, value);
   }
 });
 

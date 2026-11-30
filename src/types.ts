@@ -17,7 +17,9 @@ export interface Inbound {
   id: string;
   /** Platform parent message, used only to resolve an owner-scoped question. */
   replyTo?: string;
-  /** Group reply without a bot mention: Bridge accepts only a known question reference. */
+  /** Group chat, including group topics. */
+  group?: boolean;
+  /** Group reply without a bot mention: Bridge accepts only conversational replies to known questions. */
   unmentioned?: boolean;
   /** 去除 mention 占位后的指令文本；控制命令（/cancel 等）原样进入。 */
   text: string;

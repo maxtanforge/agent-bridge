@@ -39,11 +39,12 @@ WORKSPACE_PROJECT=.
 
 ```sh
 docker compose -f compose.image.yaml pull
+docker compose -f compose.image.yaml run --rm --no-deps agentbridge node dist/index.cjs --check
 docker compose -f compose.image.yaml up -d
 docker compose -f compose.image.yaml logs -f
 ```
 
-升级或回滚时修改 `AGENTBRIDGE_IMAGE` 为目标版本，再执行上述 `pull` 和 `up -d`。从源码部署切换时保持相同目录/Compose 项目名，复用原 agent-data 卷；更换目录时使用 `-p <原项目名>`。首次发布后检查 GHCR 包的访问权限：公开包可匿名拉取，私有包需先登录 GHCR，Portainer 则需配置相应 Registry 凭据，参见 [GHCR 认证说明](https://docs.github.com/en/packages/working-with-a-github-packages-registry/using-the-container-registry)。
+升级或回滚时修改 `AGENTBRIDGE_IMAGE` 为目标版本，按上述顺序拉取镜像，检查通过后再执行 `up -d`。从源码部署切换时保持相同目录/Compose 项目名，复用原 agent-data 卷；更换目录时使用 `-p <原项目名>`。首次发布后检查 GHCR 包的访问权限：公开包可匿名拉取，私有包需先登录 GHCR，Portainer 则需配置相应 Registry 凭据，参见 [GHCR 认证说明](https://docs.github.com/en/packages/working-with-a-github-packages-registry/using-the-container-registry)。
 
 ## 从源码构建
 
@@ -154,7 +155,7 @@ Dockerfile 分为基础工具、依赖安装、ncc 构建、生产依赖裁剪�
 
 模型配置在运行时注入。Claude 的用户、项目和本地设置也可能覆盖网关地址及模型变量。部署前核对持久卷和项目中的 Claude 设置，并在网关侧确认实际请求路由。当前仅支持 Anthropic 兼容端点；未透传 Bedrock/Vertex/Foundry 开关与云凭证。容器内 `localhost` 指容器自身，宿主机网关需使用容器可达地址。模型网关必须兼容 Anthropic Messages、流式输出和工具调用。
 
-`--check` 只检查 Bridge 配置、已有绑定文件、项目路径与 Adapter 入口，不验证模型凭证、网络、目录写权限或真实模型调用。主模型和认证凭证当前不属于 Bridge 必填校验项，检查通过不能证明它们已正确配置。绑定文件缺少白名单用户、损坏或手动配置不全时仍会失败，详见[启动状态表](design.md#首次启动与绑定)。
+`--check` 校验 Bridge 配置、已有绑定文件和项目路径，通过 Adapter 调用原生 Claude CLI 的 `--version`，确认随镜像安装的 CLI 可执行。手动配置和已有绑定中的飞书 App ID 都必须是 `cli_` 后接 16 位十六进制字符。检查过程不访问网络、不注册应用或写入绑定文件。目录写权限、模型鉴权和实际模型请求需在上线验收中确认。详见[启动状态表](design.md#首次启动与绑定)。
 
 ## 上线验收
 

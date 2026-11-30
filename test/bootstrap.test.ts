@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { resolveFeishu, SetupError, type SetupServices } from '../src/bootstrap.ts';
 
 const location = () => join(mkdtempSync(join(tmpdir(), 'bridge-setup-')), 'binding.json');
-const result = { client_id: 'cli_app', client_secret: 'fixture-secret', user_info: { open_id: 'ou_owner', tenant_brand: 'feishu' as const } };
+const result = { client_id: 'cli_0123456789abcdef', client_secret: 'fixture-secret', user_info: { open_id: 'ou_owner', tenant_brand: 'feishu' as const } };
 const services = (overrides: Partial<SetupServices> = {}): SetupServices => ({
   async register() { return result; }, async botIdentity() { return 'ou_bot'; }, ...overrides,
 });
@@ -18,7 +18,7 @@ test('first scan saves credentials before lookup and binds only the scanning use
     assert.equal(JSON.parse(readFileSync(path, 'utf8')).appSecret, secret);
     return 'ou_bot';
   } }));
-  assert.deepEqual(resolved, { FEISHU_APP_ID: 'cli_app', FEISHU_APP_SECRET: 'fixture-secret', FEISHU_BOT_OPEN_ID: 'ou_bot', ALLOWED_USERS: 'ou_owner' });
+  assert.deepEqual(resolved, { FEISHU_APP_ID: result.client_id, FEISHU_APP_SECRET: 'fixture-secret', FEISHU_BOT_OPEN_ID: 'ou_bot', ALLOWED_USERS: 'ou_owner' });
   if (process.platform !== 'win32') assert.equal(statSync(path).mode & 0o777, 0o600);
 });
 
@@ -55,10 +55,35 @@ test('corrupted binding fails closed without creating a replacement application'
 
 test('manual credentials must be complete and cannot inherit a saved owner from another app', async () => {
   const path = location(); await resolveFeishu({}, { path }, services());
-  await assert.rejects(resolveFeishu({ FEISHU_APP_ID: 'cli_other', FEISHU_APP_SECRET: 'secret' }, { path }, services()), SetupError);
-  const manual = { FEISHU_APP_ID: 'cli_other', FEISHU_APP_SECRET: 'secret', FEISHU_BOT_OPEN_ID: 'ou_otherbot', ALLOWED_USERS: 'ou_other' };
+  await assert.rejects(resolveFeishu({ FEISHU_APP_ID: 'cli_fedcba9876543210', FEISHU_APP_SECRET: 'secret' }, { path }, services()), SetupError);
+  const manual = { FEISHU_APP_ID: 'cli_fedcba9876543210', FEISHU_APP_SECRET: 'secret', FEISHU_BOT_OPEN_ID: 'ou_otherbot', ALLOWED_USERS: 'ou_other' };
   assert.deepEqual(await resolveFeishu(manual, { path }, services()), manual);
-  assert.equal(JSON.parse(readFileSync(path, 'utf8')).appId, 'cli_app');
+  assert.equal(JSON.parse(readFileSync(path, 'utf8')).appId, result.client_id);
+});
+
+test('invalid manual App IDs fail check-only and normal startup before network operations', async () => {
+  const path = location();
+  const env = { FEISHU_APP_ID: 'invalid', FEISHU_APP_SECRET: 'secret', FEISHU_BOT_OPEN_ID: 'ou_bot', ALLOWED_USERS: 'ou_owner' };
+  const unexpected = async () => { throw new Error('unexpected external operation'); };
+  const deps = services({ register: unexpected, botIdentity: unexpected });
+  for (const checkOnly of [true, false]) {
+    await assert.rejects(resolveFeishu(env, { path, checkOnly }, deps), /App ID/);
+  }
+});
+
+test('invalid saved App IDs fail check-only before pending bot lookup', async () => {
+  const path = location();
+  writeFileSync(path, JSON.stringify({ version: 1, appId: 'invalid', appSecret: 'secret', ownerOpenId: 'ou_owner', brand: 'feishu' }));
+  const unexpected = async () => { throw new Error('unexpected external operation'); };
+  await assert.rejects(resolveFeishu({}, { path, checkOnly: true }, services({ register: unexpected, botIdentity: unexpected })), SetupError);
+});
+
+test('invalid App IDs returned by registration are not persisted', async () => {
+  const path = location();
+  const deps = services({ async register() { return { ...result, client_id: 'invalid' }; },
+    async botIdentity() { throw new Error('unexpected bot lookup'); } });
+  await assert.rejects(resolveFeishu({}, { path }, deps), SetupError);
+  assert.equal(existsSync(path), false);
 });
 
 test('check-only startup neither registers nor resolves pending bot identity', async () => {
@@ -67,7 +92,7 @@ test('check-only startup neither registers nor resolves pending bot identity', a
   const deps = services({ register: unexpected, botIdentity: unexpected });
   assert.equal(await resolveFeishu({}, { path, checkOnly: true }, deps), undefined);
   assert.equal(existsSync(path), false);
-  writeFileSync(path, JSON.stringify({ version: 1, appId: 'cli_app', appSecret: 'secret', ownerOpenId: 'ou_owner', brand: 'feishu' }));
+  writeFileSync(path, JSON.stringify({ version: 1, appId: result.client_id, appSecret: 'secret', ownerOpenId: 'ou_owner', brand: 'feishu' }));
   assert.equal(await resolveFeishu({}, { path, checkOnly: true }, deps), undefined);
 });
 

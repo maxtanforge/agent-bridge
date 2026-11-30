@@ -12,6 +12,19 @@ import { ClaudeBackground } from './claude-background.ts';
 import { StopReason } from './task.ts';
 
 const SdkMessage = z.object({ sessionId: z.string(), message: z.unknown() });
+const SessionFailureMeta = z.object({
+  jetbrains: z.object({
+    air: z.object({
+      sessionFailure: z.object({ severity: z.literal('error'), category: z.string() }),
+    }),
+  }),
+});
+
+function sessionErrorCategory(meta: unknown): string | undefined {
+  const result = SessionFailureMeta.safeParse(meta);
+  return result.data?.jetbrains.air.sessionFailure.category;
+}
+
 const BackgroundMessages = [
   ...['task_started', 'task_updated', 'task_notification', 'background_tasks_changed', 'session_state_changed']
     .map(subtype => ({ type: 'system', subtype })),
@@ -93,6 +106,10 @@ export class AcpRuntime implements Runtime {
         return;
       }
       if (sessionId !== activeSession) return;
+      if (live && u.sessionUpdate === 'session_info_update' && u._meta && sessionErrorCategory(u._meta) === 'connection') {
+        connection.close(new Error('Claude worker connection was lost'));
+        return;
+      }
       if (u.sessionUpdate === 'current_mode_update') {
         modeUpdate = u.currentModeId;
         if (u.currentModeId !== requestedMode) {
@@ -150,7 +167,7 @@ export class AcpRuntime implements Runtime {
     connection.signal.addEventListener('abort', () => {
       if (this.connection !== connection) return;
       this.readySession = undefined;
-      this.lifetime.abort();
+      this.lifetime.abort(connection.signal.reason);
     }, { once: true });
     child.on('error', error => connection.close(error));
     child.on('exit', () => connection.close(new Error('ACP process exited')));
@@ -184,7 +201,7 @@ export class AcpRuntime implements Runtime {
       const init = await connection.agent.request('initialize', {
         protocolVersion: PROTOCOL_VERSION, clientCapabilities: {
           ...(hooks.onQuestion ? { elicitation: { form: {} } } : {}),
-          _meta: { jetbrains: { air: { version: 1, capabilities: ['backgroundSubagents'] } } },
+          _meta: { jetbrains: { air: { version: 1, capabilities: ['backgroundSubagents', 'sessionFailure'] } } },
         }, clientInfo: { name: 'agent-bridge', version },
       }, opts());
       if (init.protocolVersion !== PROTOCOL_VERSION) throw new Error('Unsupported ACP version');
@@ -246,7 +263,11 @@ export class AcpRuntime implements Runtime {
     this.background = background;
     this.prompting = true;
     try {
-      const { stopReason } = await connection.agent.request('session/prompt', { sessionId, prompt });
+      const { stopReason, _meta } = await connection.agent.request('session/prompt', { sessionId, prompt });
+      if (stopReason === StopReason.EndTurn && _meta && sessionErrorCategory(_meta)) {
+        // AIR reports certain provider errors as an end_turn carrying failure metadata.
+        throw new Error('Claude prompt failed');
+      }
       if (stopReason !== StopReason.EndTurn || !background.tracked) return stopReason;
       background.waiting = true;
       this.backgroundActivity?.(background);

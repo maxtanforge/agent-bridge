@@ -223,8 +223,11 @@ export class Bridge {
   }
   async handle(m: Inbound) {
     if (this.stopping || !this.options.users.includes(m.user)) return;
-    const questionReply = this.features.interactions.matches(this.key(m), m.replyTo);
-    if (m.unmentioned && !questionReply) return;
+    const key = this.key(m);
+    const interactions = this.features.interactions;
+    const questionReference = interactions.reference(key, m.replyTo);
+    const slash = m.text.startsWith('/');
+    if (m.unmentioned && (!questionReference || slash)) return;
     // ── 鉴权与去重：控制命令独立去重，普通任务在入队/接纳事务中去重 ──
     const messageKey = JSON.stringify(['feishu', m.account, m.id]);
     const queueInput = /^\/queue\s+([\s\S]*)$/.exec(m.text);
@@ -284,14 +287,15 @@ export class Bridge {
         return;
       }
     }
-    // ACP answers take precedence over task admission, but never bypass owner scope or message deduplication.
-    if (!enqueue && !m.text.startsWith('/') && (questionReply || this.features.interactions.count(this.key(m)) > 0)) {
+    // Recognized stale replies cannot start work, including slash text that would usually be a prompt.
+    const staleReply = questionReference && !interactions.has(key, questionReference);
+    if (!enqueue && (staleReply || (!slash && (questionReference || interactions.count(key) > 0)))) {
       try { if (!this.db.claim(messageKey)) return; } catch (error) { this.report(error, 'claim'); return; }
-      const questionId = this.features.interactions.target(this.key(m), m.replyTo);
-      const response = m.attachment ? '当前正在等待文字回答，请直接回复选项或文字；本附件未加入队列。'
-        : this.features.interactions.reply(this.key(m), m.text, m.replyTo);
-      if (response && questionId && this.features.interactions.has(this.key(m), questionId)) {
-        await this.features.interactions.notify(this.key(m), questionId, response, (text, id) => this.question(m, text, id));
+      const questionId = questionReference ?? interactions.target(key);
+      const response = m.attachment && !staleReply ? '当前正在等待文字回答，请直接回复选项或文字；本附件未加入队列。'
+        : interactions.reply(key, m.text, m.replyTo);
+      if (response && questionId && interactions.has(key, questionId)) {
+        await interactions.notify(key, questionId, response, (text, id) => this.question(m, text, id));
       } else if (response) await this.send(m, response);
       return;
     }

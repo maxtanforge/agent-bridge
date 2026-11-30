@@ -37,4 +37,5 @@ USER node
 
 RUN node --version && pnpm --version && git --version && ssh -V && rg --version \
     && test -w /data/bridge && test -w /data/workspace && test -w /data/claude
+RUN --network=none WORKSPACE_ROOT=/data/workspace node dist/index.cjs --check
 CMD ["node", "dist/index.cjs"]

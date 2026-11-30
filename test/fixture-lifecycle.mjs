@@ -9,6 +9,9 @@ const configOptions = ['model', 'effort'].map(id => ({ id, name: id, category: i
 let sessionId = 'saved';
 let pending;
 let sdkFilters = [];
+const failure = category => ({
+  jetbrains: { air: { version: 1, sessionFailure: { id: 'failure', revision: 1, category, severity: 'error', title: 'Fixture failure', actions: [] } } },
+});
 const update = update => send({ method: 'session/update', params: { sessionId, update } });
 const sdk = (subtype, fields) => {
   if (sdkFilters.some(filter => filter.type === 'system' && filter.subtype === subtype)) {
@@ -37,7 +40,10 @@ createInterface({ input: process.stdin }).on('line', line => {
   if (m.method === '_session/steering') return result({ outcome: 'injected' });
   if (m.method === 'session/cancel') { if (pending) send({ id: pending, result: { stopReason: 'cancelled' } }); return; }
   if (m.method === 'session/prompt') {
-    if (['background', 'background-failed', 'background-hang'].includes(m.params.prompt[0].text)) {
+    if (m.params.prompt[0].text === 'foreground-provider-error') {
+      return result({ stopReason: 'end_turn', _meta: failure('service') });
+    }
+    if (['background', 'background-failed', 'background-hang', 'background-worker-exit'].includes(m.params.prompt[0].text)) {
       const variant = m.params.prompt[0].text;
       const review = { task_id: 'review', run_id: '02', task_type: 'local_agent', is_backgrounded: true, description: 'Review' };
       const build = { task_id: 'build', task_type: 'local_bash' };
@@ -47,6 +53,10 @@ createInterface({ input: process.stdin }).on('line', line => {
       update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'started' } });
       result({ stopReason: 'end_turn' });
       sdk('session_state_changed', { state: 'idle' });
+      if (variant === 'background-worker-exit') {
+        setTimeout(() => update({ sessionUpdate: 'session_info_update', _meta: failure('connection') }), 35);
+        return;
+      }
       if (variant !== 'background-hang') setTimeout(() => {
         sdk('task_notification', { task_id: 'review', run_id: '01', status: 'failed', summary: 'Stale failure' });
         sdk('task_notification', { task_id: 'review', run_id: '02', status: 'completed', summary: 'Review ready' });

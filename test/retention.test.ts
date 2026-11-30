@@ -5,6 +5,7 @@ import { TaskState } from '../src/task.ts';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
+import { DatabaseSync } from 'node:sqlite';
 
 const day = 24 * 60 * 60 * 1000;
 
@@ -60,6 +61,103 @@ test('restart interrupt marking happens before retention so old waiting work sta
       assert.match(db.latestResult('session')!.text, /中断/);
       assert.equal(db.accept('replay', 'session', 'message'), false);
       assert.equal(db.taskStatus('replay'), undefined);
+    } finally { db.close(); }
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('restart records a retrievable notice for an interrupted running task', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'bridge-retention-'));
+  const path = join(dir, 'bridge.db');
+  try {
+    let db = new Store(path);
+    db.accept('running', 'session', 'message');
+    db.db.prepare('UPDATE tasks SET at=? WHERE id=?').run(Date.now() - 40 * day, 'running');
+    db.close();
+
+    db = new Store(path, 30 * day);
+    try {
+      assert.equal(db.taskStatus('running'), TaskState.Interrupted);
+      const result = db.resultForTask('session', 'running');
+      assert.match(result?.text ?? '', /中断.*可能已执行.*请检查工作区/);
+      assert.equal(db.latestResult('session', 'failed')?.task, 'running');
+      assert.equal(db.resultForTask('other', 'running'), undefined);
+    } finally { db.close(); }
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('restart preserves an existing result for an interrupted running task', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'bridge-retention-'));
+  const path = join(dir, 'bridge.db');
+  try {
+    let db = new Store(path);
+    db.accept('running', 'session', 'message');
+    db.db.prepare('INSERT INTO results(task,text,delivery,attempts) VALUES (?,?,?,?)').run('running', 'saved result', 'sent', 2);
+    db.close();
+
+    db = new Store(path);
+    try {
+      assert.equal(db.taskStatus('running'), TaskState.Interrupted);
+      assert.equal(db.resultForTask('session', 'running')?.text, 'saved result');
+      assert.equal(db.resultForTask('session', 'running')?.delivery, 'sent');
+      assert.equal(db.db.prepare('SELECT attempts FROM results WHERE task=?').get('running')?.attempts, 2);
+    } finally { db.close(); }
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('a legacy mapping without a timestamp remains available for explicit resume only', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'bridge-retention-'));
+  const path = join(dir, 'bridge.db');
+  try {
+    const legacy = new DatabaseSync(path);
+    legacy.exec(`CREATE TABLE sessions (id TEXT PRIMARY KEY, acp TEXT NOT NULL);
+      INSERT INTO sessions VALUES ('owner','legacy');`);
+    legacy.close();
+
+    const db = new Store(path);
+    try {
+      assert.equal(db.session('owner'), undefined);
+      assert.deepEqual(db.sessionHistory('owner').map(entry => entry.acp), ['legacy']);
+      assert.equal(db.resumeSession('other', 'legacy'), false);
+      assert.equal(db.resumeSession('owner', 'legacy'), true);
+      assert.equal(db.session('owner'), 'legacy');
+    } finally { db.close(); }
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('startup repairs pruned legacy history once and lets it expire normally', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'bridge-retention-'));
+  const path = join(dir, 'bridge.db');
+  const now = 1_700_000_000_000;
+  t.mock.timers.enable({ apis: ['Date'], now });
+  try {
+    const legacy = new DatabaseSync(path);
+    legacy.exec(`CREATE TABLE sessions (id TEXT PRIMARY KEY, acp TEXT NOT NULL, last_used_at INTEGER);
+      INSERT INTO sessions VALUES ('owner','missing',NULL), ('titled-owner','titled',NULL);
+      CREATE TABLE session_history (owner TEXT NOT NULL, acp TEXT NOT NULL, at INTEGER NOT NULL, title TEXT, PRIMARY KEY(owner,acp));
+      INSERT INTO session_history VALUES ('titled-owner','titled',0,'A legacy title');`);
+    legacy.prepare('INSERT INTO sessions VALUES (?,?,?)').run('known-owner', 'already-pruned', now - day / 2);
+    legacy.close();
+
+    let db = new Store(path, day);
+    try {
+      assert.deepEqual(db.sessionHistory('owner').map(entry => entry.at), [now]);
+      assert.deepEqual(db.sessionHistory('titled-owner').map(entry => entry.title), ['A legacy title']);
+      assert.deepEqual(db.sessionHistory('known-owner'), []);
+      assert.equal(db.session('known-owner'), 'already-pruned');
+    } finally { db.close(); }
+
+    t.mock.timers.tick(day);
+    db = new Store(path, day);
+    try {
+      assert.deepEqual(db.sessionHistory('owner'), []);
+      assert.deepEqual(db.sessionHistory('titled-owner'), []);
+    } finally { db.close(); }
+
+    db = new Store(path, 2 * day);
+    try {
+      assert.deepEqual(db.sessionHistory('owner'), []);
+      assert.equal(db.resumeSession('owner', 'missing'), false);
+      assert.deepEqual(db.sessionHistory('known-owner'), []);
     } finally { db.close(); }
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });

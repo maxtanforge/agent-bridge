@@ -24,22 +24,16 @@ export class Store {
       CREATE TABLE IF NOT EXISTS sessions (id TEXT PRIMARY KEY, acp TEXT NOT NULL, last_used_at INTEGER);
       CREATE TABLE IF NOT EXISTS tasks (id TEXT PRIMARY KEY, session TEXT, message TEXT, status TEXT, at INTEGER);
       CREATE TABLE IF NOT EXISTS results (task TEXT PRIMARY KEY, text TEXT NOT NULL, delivery TEXT NOT NULL, attempts INTEGER NOT NULL DEFAULT 0);`);
-    // 旧映射没有活动时间，保持 NULL：下次读取时换新会话，不假定其仍然新鲜。
-    const columns = this.db.prepare('PRAGMA table_info(sessions)').all();
-    if (!columns.some(column => column.name === 'last_used_at')) this.db.exec('ALTER TABLE sessions ADD COLUMN last_used_at INTEGER');
-    this.db.exec(`CREATE TABLE IF NOT EXISTS session_history (owner TEXT NOT NULL, acp TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY(owner,acp));
-      CREATE TABLE IF NOT EXISTS session_preferences (owner TEXT PRIMARY KEY, value TEXT NOT NULL);
-      INSERT OR IGNORE INTO session_history(owner,acp,at) SELECT id,acp,COALESCE(last_used_at,0) FROM sessions;`);
-    if (!this.db.prepare('PRAGMA table_info(session_history)').all().some(column => column.name === 'title')) {
-      this.db.exec('ALTER TABLE session_history ADD COLUMN title TEXT');
-    }
-    // 进程已丢失，历史会话无法证明工具执行到哪一步；重启只标记中断，不重放任务。
     this.db.exec('BEGIN IMMEDIATE');
     try {
-      this.db.prepare('INSERT OR IGNORE INTO results(task,text,delivery) SELECT id,?,? FROM tasks WHERE status=?')
-        .run('服务重启，排队任务已中断且未执行，请重新发送。', DeliveryState.Pending, TaskState.Queued);
+      const now = Date.now();
+      this.migrateSessionHistory(now);
+      // 进程已丢失，历史会话无法证明工具执行到哪一步；重启保存中断通知，不重放任务。
+      const recordInterruption = this.db.prepare('INSERT OR IGNORE INTO results(task,text,delivery) SELECT id,?,? FROM tasks WHERE status=?');
+      recordInterruption.run('服务重启，运行中的任务已中断，可能已执行部分或全部操作。请检查工作区，确认当前状态后再决定是否重试。', DeliveryState.Failed, TaskState.Running);
+      recordInterruption.run('服务重启，排队任务已中断且未执行，请重新发送。', DeliveryState.Failed, TaskState.Queued);
       this.db.prepare('UPDATE tasks SET status=?,at=? WHERE status IN (?,?)')
-        .run(TaskState.Interrupted, Date.now(), TaskState.Running, TaskState.Queued);
+        .run(TaskState.Interrupted, now, TaskState.Running, TaskState.Queued);
       // 重启后已无在途投递，待发送结果可通过 /result failed 找回。
       this.db.prepare('UPDATE results SET delivery=? WHERE delivery=?').run(DeliveryState.Failed, DeliveryState.Pending);
       this.db.exec('COMMIT');
@@ -56,6 +50,24 @@ export class Store {
       this.db.prepare('DELETE FROM session_history WHERE at<=?').run(expired);
       this.db.exec('COMMIT');
     } catch (error) { this.db.exec('ROLLBACK'); throw error; }
+  }
+  private migrateSessionHistory(now: number) {
+    if (this.db.prepare('PRAGMA user_version').get()!.user_version !== 0) return;
+    // 旧映射的 NULL 时间戳仍禁止隐式恢复；历史保留期从本次迁移起算。
+    const columns = this.db.prepare('PRAGMA table_info(sessions)').all();
+    if (!columns.some(column => column.name === 'last_used_at')) this.db.exec('ALTER TABLE sessions ADD COLUMN last_used_at INTEGER');
+    const historyColumns = this.db.prepare('PRAGMA table_info(session_history)').all();
+    this.db.exec(`CREATE TABLE IF NOT EXISTS session_history (owner TEXT NOT NULL, acp TEXT NOT NULL, at INTEGER NOT NULL, title TEXT, PRIMARY KEY(owner,acp));
+      CREATE TABLE IF NOT EXISTS session_preferences (owner TEXT PRIMARY KEY, value TEXT NOT NULL);`);
+    if (historyColumns.length > 0 && !historyColumns.some(column => column.name === 'title')) {
+      this.db.exec('ALTER TABLE session_history ADD COLUMN title TEXT');
+    }
+    // 已有历史表时，仅修复旧版以 0 记录或清理掉的无时间戳映射。
+    this.db.prepare(`INSERT INTO session_history(owner,acp,at)
+      SELECT id,acp,COALESCE(last_used_at,:now) FROM sessions WHERE last_used_at IS NULL OR :new_history
+      ON CONFLICT(owner,acp) DO UPDATE SET at=excluded.at WHERE session_history.at=0`)
+      .run({ now, new_history: historyColumns.length === 0 ? 1 : 0 });
+    this.db.exec('PRAGMA user_version=1');
   }
   /** 消息去重；首次见到该消息 id 返回 true，重复事件返回 false。 */
   claim(id: string): boolean {

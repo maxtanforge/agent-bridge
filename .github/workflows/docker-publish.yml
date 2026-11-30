@@ -22,8 +22,9 @@ permissions:
   contents: read
 
 concurrency:
-  group: docker-${{ github.workflow }}-${{ inputs.release-tag || github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  # Reusable calls inherit the caller's workflow name. Publish runs share a tag-only group.
+  group: ${{ inputs.release-tag && format('docker-publish-{0}', inputs.release-tag) || format('docker-{0}-{1}', github.workflow, github.ref) }}
+  cancel-in-progress: ${{ inputs.release-tag == '' && github.event_name == 'pull_request' }}
 
 jobs:
   test:
@@ -31,6 +32,7 @@ jobs:
     timeout-minutes: 15
     outputs:
       version: ${{ steps.version.outputs.version }}
+      revision: ${{ steps.revision.outputs.sha }}
     steps:
       - name: Require main workflow for publishing
         if: inputs.release-tag != ''
@@ -39,6 +41,11 @@ jobs:
         with:
           ref: ${{ inputs.release-tag && format('refs/tags/{0}', inputs.release-tag) || github.sha }}
           persist-credentials: false
+      - name: Record checked-out revision
+        id: revision
+        run: |
+          revision=$(git rev-parse HEAD)
+          echo "sha=$revision" >> "$GITHUB_OUTPUT"
       - uses: actions/setup-node@v6
         with:
           node-version: '26'
@@ -70,17 +77,20 @@ jobs:
     steps:
       - uses: actions/checkout@v6
         with:
-          ref: ${{ inputs.release-tag && format('refs/tags/{0}', inputs.release-tag) || github.sha }}
+          ref: ${{ needs.test.outputs.revision }}
           persist-credentials: false
       - name: Resolve image name and publish policy
         id: image
         env:
           REPOSITORY: ${{ github.repository }}
           PUBLISH: ${{ inputs.release-tag != '' }}
+          TESTED_REVISION: ${{ needs.test.outputs.revision }}
         run: |
+          revision=$(git rev-parse HEAD)
+          test "$revision" = "$TESTED_REVISION"
           echo "name=ghcr.io/${REPOSITORY,,}" >> "$GITHUB_OUTPUT"
           echo "publish=$PUBLISH" >> "$GITHUB_OUTPUT"
-          echo "revision=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          echo "revision=$revision" >> "$GITHUB_OUTPUT"
       - uses: docker/setup-buildx-action@v4
       - name: Image metadata
         id: meta

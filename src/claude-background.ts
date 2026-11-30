@@ -20,8 +20,10 @@ function terminal(value: unknown): BackgroundStatus | undefined {
 /** Waits for live work and any follow-up Claude starts in the same session. */
 export class ClaudeBackground {
   private work = new Map<string, Work>();
+  private foregroundShells = new Map<string, string | null>();
   private snapshot?: Set<string>;
   private followups = new Set<string>();
+  private awaitingSharedResult = false;
   private idle = false;
   private earlyIdle?: 'shell' | 'other';
   private wake?: () => void;
@@ -50,7 +52,9 @@ export class ClaudeBackground {
     let changed = false;
     const patch = event.subtype === 'task_updated' ? record(event.patch) : undefined;
     const status = event.subtype === 'task_notification' ? terminal(event.status) : terminal(patch?.status);
-    const task = typeof event.task_id === 'string' ? this.work.get(event.task_id) : undefined;
+    const taskId = typeof event.task_id === 'string' ? event.task_id : undefined;
+    const run = typeof event.run_id === 'string' ? event.run_id : undefined;
+    const task = taskId === undefined ? undefined : this.work.get(taskId);
     if (event.subtype === 'background_tasks_changed' && Array.isArray(event.tasks)) {
       const live = new Set<string>();
       for (const item of event.tasks) {
@@ -71,13 +75,21 @@ export class ClaudeBackground {
         changed = true;
       }
       this.snapshot = live;
-    } else if (event.subtype === 'task_started' && event.is_backgrounded === true) {
-      changed = this.start(event);
+    } else if (event.subtype === 'task_started') {
+      if (event.is_backgrounded === true) changed = this.start(event);
+      else if (taskId !== undefined && event.task_type === 'local_bash' && event.ambient !== true) {
+        const cachedRun = this.foregroundShells.get(taskId);
+        if (!cachedRun || (run && run >= cachedRun)) this.foregroundShells.set(taskId, run ?? null);
+      }
     } else if (!status && patch && (patch.is_backgrounded === true || (task && ['pending', 'running'].includes(String(patch.status))))) {
       changed = this.start({ ...event, description: patch.description }, true);
     }
 
-    if (status && task && (!event.run_id || !task.run || event.run_id === task.run)) {
+    if (status && taskId !== undefined) {
+      const foreground = this.foregroundShells.get(taskId);
+      if (!run || foreground === null || foreground === run) this.foregroundShells.delete(taskId);
+    }
+    if (status && task && (!run || !task.run || run === task.run)) {
       changed ||= task.status !== status || !!task.missing;
       task.status = status;
       task.summary = brief(event.summary ?? patch?.error) || (task.missing ? undefined : task.summary);
@@ -95,17 +107,21 @@ export class ClaudeBackground {
     if (typeof task.task_id !== 'string' || task.ambient === true) return false;
     const run = typeof task.run_id === 'string' ? task.run_id : undefined;
     const existing = this.work.get(task.task_id);
+    const foreground = this.foregroundShells.get(task.task_id);
+    const knownShell = foreground !== undefined && (!run || foreground === null || foreground === run);
+    const shell = typeof task.task_type === 'string' ? task.task_type === 'local_bash' : knownShell || (existing?.shell ?? false);
     if (existing) {
       if (run && existing.run && run < existing.run) return false;
       const newRun = !!(run && existing.run && run > existing.run);
       if (!newRun && !existing.missing && (!resume || existing.status === 'running')) {
         existing.run ??= run;
-        return false;
+        if (existing.shell === shell) return false;
+        existing.shell = shell;
+        return true;
       }
     }
     const title = brief(task.description).slice(0, 60) || existing?.title || (task.task_type === 'local_agent' ? '子 Agent' : '后台任务');
-    this.work.set(task.task_id, { run: run ?? existing?.run, status: 'running', title,
-      shell: task.task_type === 'local_bash' || (existing?.shell ?? false) });
+    this.work.set(task.task_id, { run: run ?? existing?.run, status: 'running', title, shell });
     return true;
   }
 
@@ -132,9 +148,16 @@ export class ClaudeBackground {
     if (event.type === 'user') {
       this.followups.add(key);
       this.noteFollowup();
-    } else if (event.type === 'result' && (event.num_turns !== 0 || event.is_error === true)) {
-      this.followups.delete(key);
-      this.followupFailed ||= event.is_error === true;
+    } else if (event.type === 'result') {
+      const matched = this.followups.delete(key);
+      const failed = event.is_error === true;
+      if (event.num_turns === 0 && !failed) {
+        // Earlier entries in a batch get individual receipts before the shared model turn.
+        this.awaitingSharedResult ||= matched;
+      } else {
+        this.awaitingSharedResult = false;
+        this.followupFailed ||= failed;
+      }
       this.wake?.();
     }
   }
@@ -154,18 +177,19 @@ export class ClaudeBackground {
     try {
       while (this.tracked && !signal.aborted) {
         const emptyAndIdle = this.idle && !this.runningKind;
-        if (emptyAndIdle && !this.earlyIdle && this.followups.size === 0) break;
+        const pendingFollowup = this.followups.size > 0 || this.awaitingSharedResult;
+        if (emptyAndIdle && !this.earlyIdle && !pendingFollowup) break;
         let timer: ReturnType<typeof setTimeout> | undefined;
         const graceElapsed = await new Promise<boolean>(resolve => {
           this.wake = () => resolve(false);
           // A shell can exit while Claude stays idle. An autonomous result can also trail idle.
-          if (emptyAndIdle && (this.earlyIdle === 'shell' || this.followups.size)) {
+          if (emptyAndIdle && (this.earlyIdle === 'shell' || pendingFollowup)) {
             timer = setTimeout(() => resolve(true), TaskLimits.BackgroundFollowupGraceMs);
           }
         });
         clearTimeout(timer);
         if (graceElapsed) {
-          this.followupFailed ||= this.followups.size > 0;
+          this.followupFailed ||= pendingFollowup;
           break;
         }
       }

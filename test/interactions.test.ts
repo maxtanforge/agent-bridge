@@ -11,9 +11,9 @@ test('repeated reminders keep reply references bounded even for an active questi
   try {
     const id = pending.list('owner')[0].id;
     for (let i = 0; i < 1025; i++) await pending.notify('owner', id, 'reminder', async () => `message-${i}`);
-    assert.equal(pending.matches('owner', 'message-0'), false);
-    assert.equal(pending.matches('owner', 'message-1'), true);
-    assert.equal(pending.matches('owner', 'message-1024'), true);
+    assert.equal(pending.reference('owner', 'message-0'), undefined);
+    assert.equal(pending.reference('owner', 'message-1'), id);
+    assert.equal(pending.reference('owner', 'message-1024'), id);
     assert.match(pending.reply('owner', '2', 'message-1024')!, /已提交/);
     assert.deepEqual(await result, { action: 'accept', content: { choice: 'B' } });
   } finally { pending.cancel('owner'); }
