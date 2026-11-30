@@ -155,6 +155,25 @@ test('closing failure does not duplicate an already accepted answer', async () =
   assert.equal(calls.filter(c => c.op === 'post').length, 0);
   await replies.forget(message, 't');
 });
+test('a transient final activity clear is retried before closing without resending the body', async () => {
+  const { replies, transport, calls } = fixture();
+  await replies.task(message, { id: 't', state: 'running', text: 'draft', backgroundActivity: '后台等待' });
+  const clears: { sequence: number; uuid: string }[] = [];
+  transport.updateActivity = async (_card, text, sequence, uuid) => {
+    assert.equal(text, '');
+    clears.push({ sequence, uuid });
+    if (clears.length === 1) throw apiDeliveryFailure(99991400);
+    calls.push({ op: 'clear' });
+  };
+  const final = { id: 't', state: 'completed' as const, text: 'answer', notifyCompletion: true };
+  await replies.task(message, final);
+  await replies.task(message, final);
+  assert.equal(clears.length, 2);
+  assert.deepEqual(clears[1], clears[0]);
+  assert.deepEqual(calls.slice(-4).map(c => c.op), ['update', 'clear', 'close', 'post']);
+  assert.match(String(calls.at(-1)?.text), /任务已完成，结果见任务卡片/);
+});
+
 test('a failed final activity clear preserves the accepted card chunk and completion delivery', async () => {
   for (const text of ['answer', 'a'.repeat(3000) + 'continued']) {
     const { replies, transport, calls } = fixture();

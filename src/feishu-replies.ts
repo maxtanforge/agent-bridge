@@ -1,6 +1,7 @@
 /** CardKit 流式生命周期、富文本降级、Markdown 分片与续发去重。 */
 import { createHash } from 'node:crypto';
-import { DeliveryError } from './delivery-error.ts';
+import { setTimeout as delay } from 'node:timers/promises';
+import { DeliveryError, isRetryableDelivery } from './delivery-error.ts';
 import type { Inbound, TaskReply } from './types.ts';
 import { TaskState, TaskLimits } from './task.ts';
 
@@ -188,9 +189,16 @@ export class FeishuReplies {
         signal?.throwIfAborted(); state.fallback = true; this.warn('stream-update', error);
       }
       if (!state.fallback && state.activity !== activity) {
+        const card = state.card;
+        const sequence = ++state.sequence;
+        const uuid = id(card, 'activity', sequence);
+        const update = () => this.transport.updateActivity(card, markdown(activity), sequence, uuid, signal);
         try {
-          const sequence = ++state.sequence;
-          await this.transport.updateActivity(state.card, markdown(activity), sequence, id(state.card, 'activity', sequence), signal);
+          await update().catch(async error => {
+            if (!final || signal?.aborted || !isRetryableDelivery(error)) throw error;
+            await delay(250, undefined, { signal });
+            await update();
+          });
           state.activity = activity;
         } catch (error) {
           if (!final || !content) signal?.throwIfAborted();

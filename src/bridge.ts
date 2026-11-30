@@ -226,11 +226,11 @@ export class Bridge {
     const key = this.key(m);
     const interactions = this.features.interactions;
     const questionReference = interactions.reference(key, m.replyTo);
-    const slash = m.text.startsWith('/');
-    if (m.unmentioned && (!questionReference || slash)) return;
+    const command = isControlCommand(m.text);
+    const queueInput = /^\/queue\s+([\s\S]*)$/.exec(m.text);
+    if (m.unmentioned && (!questionReference || command || queueInput)) return;
     // ── 鉴权与去重：控制命令独立去重，普通任务在入队/接纳事务中去重 ──
     const messageKey = JSON.stringify(['feishu', m.account, m.id]);
-    const queueInput = /^\/queue\s+([\s\S]*)$/.exec(m.text);
     const enqueue = !!queueInput;
     if (queueInput) {
       m = { ...m, text: queueInput[1].trim() };
@@ -239,7 +239,7 @@ export class Bridge {
         await this.send(m, '用法：/queue <任务内容> 显式排队；单独 /queue 查看队列。'); return;
       }
     }
-    const control = m.rejection || (!enqueue && isControlCommand(m.text));
+    const control = m.rejection || (!enqueue && command);
     if (control) {
       try { if (!this.db.claim(messageKey)) return; } catch (error) { this.report(error, 'claim'); return; }
       if (m.rejection) { await this.send(m, m.rejection); return; }
@@ -287,9 +287,9 @@ export class Bridge {
         return;
       }
     }
-    // Recognized stale replies cannot start work, including slash text that would usually be a prompt.
+    // An exact question reply can contain a path. Unrelated slash input still goes to Claude.
     const staleReply = questionReference && !interactions.has(key, questionReference);
-    if (!enqueue && (staleReply || (!slash && (questionReference || interactions.count(key) > 0)))) {
+    if (!enqueue && (questionReference || (!m.text.startsWith('/') && interactions.count(key) > 0))) {
       try { if (!this.db.claim(messageKey)) return; } catch (error) { this.report(error, 'claim'); return; }
       const questionId = questionReference ?? interactions.target(key);
       const response = m.attachment && !staleReply ? '当前正在等待文字回答，请直接回复选项或文字；本附件未加入队列。'
