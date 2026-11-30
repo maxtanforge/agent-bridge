@@ -94,7 +94,7 @@ stateDiagram-v2
   failed --> [*]
   cancelled --> [*]
   interrupted --> [*]
-  note right of interrupted: 异常重启不重放任务，queued 任务同时保存未执行结果
+  note right of interrupted: 异常重启保存中断通知，任务不重放
 ```
 
 `starting`、`executing`、`waiting_background`、`cancelling`、`delivering` 是内存中的 TaskPhase。SQLite 同事务保存终态与结果文本。ACP 回合正常结束、后台活动和会话收尾通过后记为 `completed`；非正常结束保留部分输出和原因，供 `/result` 取回。正常停机时，执行中任务走取消路径记为 `cancelled`，排队任务记为 `interrupted`。
@@ -130,18 +130,20 @@ Node.js 运行要求见 [package.json](../package.json) 的 `engines.node`。使
 
 ### 首次启动与绑定
 
-启动先检查网关/基础配置、项目路径与 Adapter 入口，之后才处理飞书绑定。`--check` 不发起网络操作、不注册、不写入绑定文件；它检查配置是否可进入启动流程，不代表服务已可用。
+启动先检查网关/基础配置、项目路径与 Adapter 入口，之后才处理飞书绑定。`--check` 校验已有 App ID，并让 Adapter 执行原生 Claude CLI 的 `--version`；不连接网络、不注册、不写入绑定文件。通过检查后仍须在真实环境验收连接和模型调用。
 
 ```mermaid
 flowchart TD
   S([启动]) --> V{"配置、项目路径与 Adapter 有效?"}
   V -- 否 --> X[启动失败]
   V -- 是 --> K{"--check?"}
-  K -- 是 --> R1[提示可启动或需要绑定]
+  K -- 是 --> P{"本地绑定状态和原生 CLI 检查通过?"}
+  P -- 否 --> X
+  P -- 是 --> R1[提示可启动或需要绑定]
   K -- 否 --> M{"存在手动飞书配置?"}
-  M -- 是 --> MC{"三个应用字段与 ALLOWED_USERS 完整?"}
+  M -- 是 --> MC{"手动配置完整且 App ID 有效?"}
   MC -- 否 --> X
-  MC -- 是 --> R2[校验 App ID 后连接长连接]
+  MC -- 是 --> R2[使用应用配置建立长连接]
   M -- 否 --> BF{"绑定文件状态"}
   BF -- 不存在 --> QR["打印二维码与授权链接<br/>registerApp 创建应用"]
   BF -- 损坏或未知版本 --> X
@@ -159,8 +161,8 @@ flowchart TD
 |---|---|---|
 | 无手动配置、无绑定文件 | 成功并提示需要绑定 | 打印二维码，创建新应用 |
 | 已保存凭据及白名单用户，仅缺机器人 open_id | 成功并提示需要绑定 | 复用凭据查询机器人，不重新扫码 |
-| 完整绑定文件或完整手动配置 | 成功，尚未检查 App ID 格式或远端身份 | 检查 App ID 格式后，使用已有配置启动长连接 |
-| 手动字段不全、绑定文件损坏、Lark 记录，或绑定无白名单用户且未显式配置 ALLOWED_USERS | 失败 | 失败，不创建替代应用 |
+| 完整绑定文件或完整手动配置，且 App ID 有效 | 成功 | 使用已有配置启动长连接 |
+| App ID 格式无效、手动字段不全、绑定文件损坏、Lark 记录，或绑定无白名单用户且未显式配置 ALLOWED_USERS | 失败 | 失败，不创建替代应用 |
 
 提示中的“首次正常启动需要绑定”也涵盖仅待查询机器人身份的恢复状态；是否重新扫码由绑定文件是否存在决定。DATABASE_PATH 使用相对路径时，相对于 Bridge 进程 cwd 解析；绑定文件跟随其父目录，与项目 WORKSPACE_ROOT 无关。
 
@@ -174,13 +176,13 @@ flowchart TD
 
 ### 消息处理
 
-接入规则（私聊/群聊 @、白名单、附件类型）见[消息规则](usage.md#消息规则)。实现上仅接收 sender_type=user 的事件；群聊通常需在 mentions 中包含配置机器人的 open_id，移除对应 mention 占位文本后执行；平台已推送的未 @ 回复，只在 parent_id 精确关联本人提问时接收；ADMIN_USERS 不自动获得普通消息执行权限。
+实现仅接收 sender_type=user 的事件。群聊要求在 mentions 中包含配置机器人的 open_id，移除对应 mention 占位文本后执行。平台已推送的未 @ 回复，只在 parent_id 精确关联本人提问时进入普通回答流程。ADMIN_USERS 不自动获得普通消息执行权限。白名单与附件类型见[消息规则](usage.md#消息规则)。
 
 原始 content 字符串最多 64,000 个 UTF-16 码元，解析后的 text 最多 16,000 个 UTF-16 码元，长度检查发生在移除 mention 之前。图片和文件事件只先保存资源元数据，鉴权并调度执行后才从飞书下载；流式累计上限为图片 5 MiB、UTF-8 文本 256 KiB，不写入工作区。附件准备最多 30 秒并受任务取消约束。超长、损坏或其他不支持的消息对符合接入规则的白名单用户返回拒绝提示，不截断指令后执行。无效事件、空文本和未获授权消息被忽略。
 
 ### 命令路由
 
-命令的完整列表与用户可见行为以[命令](usage.md#命令)为准，本节只说明调度语义。Bridge 保留命令在普通任务接纳前由 `commands.ts` 统一识别并分流：任务、队列、结果和状态类命令不进入模型；管理查询、`/answer`、`/skip` 和引导不占队列容量，队列满时仍可执行；`/new` 立即检查当前会话，存在未完成任务时拒绝；未识别的 slash 指令按普通输入路由；/queue <内容> 提交独立任务，内容不再按管理命令执行。原生能力命令由 `agent-features.ts` 在能力协商后校验和转换，不创建第二套队列。
+命令的完整列表与用户可见行为以[命令](usage.md#命令)为准，本节只说明调度语义。Bridge 保留命令在普通任务接纳前由 `commands.ts` 统一识别并分流：任务、队列、结果和状态类命令不进入模型；管理查询、`/answer`、`/skip` 和引导不占队列容量，队列满时仍可执行；`/new` 立即检查当前会话，存在未完成任务时拒绝；未识别的 slash 输入按普通输入路由，精确回复本人提问时则交给表单处理；/queue <内容> 提交独立任务，内容不再按管理命令执行。原生能力命令由 `agent-features.ts` 在能力协商后校验和转换，不创建第二套队列。
 
 状态查询的可见范围和无任务时的回复见[命令](usage.md#命令)。最近输出仅统计非空的 agent_message_chunk 文本，不代表工具心跳，不据此推断停滞或完成百分比。
 
@@ -209,7 +211,7 @@ TASK_TIMEOUT_MS 默认两小时、最大二十四小时，覆盖初始化、本�
 
 ## 持久化与恢复
 
-SQLite 开启 WAL，busy_timeout 为 5 秒。使用 CREATE TABLE IF NOT EXISTS 初始化，并检查 sessions 字段，为旧数据库添加 last_used_at；旧行保持 NULL，下次使用时淘汰映射。当前没有独立迁移框架。
+SQLite 开启 WAL，busy_timeout 为 5 秒。使用 CREATE TABLE IF NOT EXISTS 初始化，并用 PRAGMA user_version 记录迁移。旧数据库缺少 last_used_at 时新增该列。旧行保留 NULL，普通任务会创建新会话。
 
 | 表 | 保存内容与语义 |
 |---|---|
@@ -220,19 +222,21 @@ SQLite 开启 WAL，busy_timeout 为 5 秒。使用 CREATE TABLE IF NOT EXISTS �
 | tasks | 任务 ID、会话键、消息去重键、状态和时间；新建进入 running 或 queued |
 | results | 任务 ID、最终发送文本、pending/sent/failed 投递状态、投递轮次数 attempts |
 
-tasks 使用 queued/running/completed/failed/cancelled/interrupted。启动在同一事务内为遗留 queued 任务保存“重启中断且未执行”的结果，并将 queued/running 改为 interrupted（同时刷新 at，保留期从最后一次状态变更计算）；不自动重放任务或补发结果。启动时把遗留 pending 结果标记为 failed，供 /result failed 取回。对历史 running 任务仍不虚构执行结果。正常停止时先从内存移走全部等待项并同步记录 interrupted 结果，再尽力发送通知。取消排队任务保存 cancelled 结果。
+tasks 使用 queued/running/completed/failed/cancelled/interrupted。启动在同一事务内将遗留 queued/running 任务改为 interrupted，刷新 at 并为缺少结果的任务保存中断通知。queued 通知说明任务未执行。running 通知说明任务可能已执行部分或全部操作，请先检查工作区。中断通知和遗留 pending 结果的投递状态均标记为 failed，供 /result failed 取回。启动时不自动重放任务或补发结果。正常停止时先从内存移走全部等待项并同步记录 interrupted 结果，再尽力发送通知。取消排队任务保存 cancelled 结果。
 
 /result 按会话键和结果写入顺序查询最近已保存结果，可能是当前运行任务之前的结果；取消较晚提交的排队任务不会遮住随后完成的当前任务答案。带任务编号时按同一会话键精确查找；failed 按写入顺序查找投递失败的结果。每次完整结果投递结束后 attempts 加一，含用户重取。任一次投递成功即保留 sent 状态。回复正文与任务终态同事务保存（会话恢复附注仅用于本次任务投递）；若数据库不可写，则记录错误并尽力发送，不能保证结果持久化。
 
 SQLite 不保存完整模型历史；Adapter 历史目录需另行持久化。启动标记中断后按 DATA_RETENTION_MS（默认三十天）清理 messages、tasks、results 和 session_history；tasks/results 按最后状态变更计时，保留任务的去重键一并保留。清理不删除 session_preferences 或当前会话映射；/new 显式解除映射。去重键清理后再次送达的旧事件可能重新接纳。
 
+仍有映射的无时间戳旧会话会在升级时迁移到 session_history，历史保留期从迁移时间起算。这些会话需通过 /resume 显式选择，过期后从历史中清理。
+
 ## 权限约束
 
-new/resume/load 均传入 _meta.claudeCode.options.allowDangerouslySkipPermissions=true。默认返回会话必须声明支持 bypassPermissions，并成功响应 session/set_mode(bypassPermissions)，之后才允许 prompt。用户显式 /mode plan 时要求支持并确认 plan 模式，不退回执行模式。缺少模式、设置失败或运行时切换到非请求模式时终止任务，不退回逐条手动审批。模型及 effort 按原生配置选项验证。settings 同时设置 includeCoAuthoredBy=false、attribution.commit/pr 为空及 sessionUrl=false，不修改 Git 作者。
+new/resume/load 均传入 _meta.claudeCode.options.allowDangerouslySkipPermissions=true。默认返回会话必须声明支持 bypassPermissions，并成功响应 session/set_mode(bypassPermissions)，之后才允许 prompt。用户显式 /mode plan 时要求支持并确认 plan 模式，不退回执行模式。缺少模式、设置失败或运行时切换到非请求模式时终止任务，不退回逐条手动审批。模型及 effort 按原生配置选项验证。ACP 会话和容器内 CLI 共用署名配置，关闭提交、PR 的自动署名及会话链接。Bridge 另向 Claude Code 的原生系统提示追加默认省略署名的约定，覆盖新建与恢复会话。
 
 此部署采用 Claude Code 免审批执行：白名单用户启动的任务可直接在容器用户权限下读写文件和执行命令。Bridge 不逐条代点允许；意外收到 session/request_permission 时直接 cancelled，不发送卡片或等待审批。Bridge 不提供客户端文件/终端 ACP 能力，读写和命令由 Agent 自身工具执行。cwd 不是沙箱，所有用户必须获授权访问容器可读写的资源。
 
-普通信息问题通过 elicitation/create 处理，不作为工具授权。每个请求绑定用户会话和请求编号；平台父消息 ID 与提问、草稿、核对摘要关联，多个请求可精确回复；已识别的过期回复拒绝执行。群聊未 @ 消息仅在平台已推送且明确关联本人问题时接受。表单支持字段校验、选项加备注、多项修改、部分跳过和核对提交；完整 JSON 可直接提交。请求超时、取消或任务结束释放等待。
+普通信息问题通过 elicitation/create 处理，不作为工具授权。每个请求绑定用户会话和请求编号，平台父消息 ID 与提问、草稿、核对摘要关联。群聊的提问、回复入口和等待提示指引用户 @机器人。平台已推送的未 @ 消息须精确关联本人问题，才进入普通回答流程。已识别的过期回复会在引导和任务接纳前被拦截，包括通常作为普通输入的 slash 指令。已明确发给机器人的保留命令和显式 `/queue` 保持优先。表单支持字段校验、选项加备注、多项修改、部分跳过和核对提交；完整 JSON 可直接提交。请求超时、取消或任务结束释放等待。
 
 ## 取消与进程清理
 
@@ -248,7 +252,7 @@ POSIX 启动独立进程组：先 SIGTERM，最多等待 1.5 秒；仍存活则 
 
 只转发 agent_message_chunk 的文本，不转发内部思考内容。输出缓存保留末尾 24,000 个 Unicode 码点，超限时在正文前加截断提示；最终保存相同文本。stream 模式下每 250 毫秒至多提交一次累计快照，新输出在上次更新进行中合并，不并发修改卡片；最终结果等待在途进度结束后投递，避免旧进度覆盖最终内容。不附带任务 ID 或原始 stopReason；取消或非正常结束响应保留部分输出时，会附明确的原因提示。
 
-首次有正文、ACP 活动、兜底状态或最终结果时调用 cardkit.v1.card.create 创建 card_json，schema=2.0、config.streaming_mode=true，body 包含 element_id=content 的 Markdown 元素。通过 im.message.reply 发送 msg_type=interactive 的卡片引用，再调用 cardkit.v1.cardElement.content 更新文本，以递增 sequence 和独立操作 UUID 控制顺序。正文出现前展示活动摘要。之后只发送可继续追加的累计正文预览，最多取开头 3,000 个码点，避免状态变化、换行分片及缓存截断反复替换已显示的正文。最终结果写入首片后调用 card.settings 关闭 streaming_mode，并设置最多 100 个码点的摘要。关闭失败时记录日志，任务清理阶段再以 3 秒窗口尝试关闭。卡片状态保存在当前任务内存中。
+首次有正文、ACP 活动、兜底状态或最终结果时调用 cardkit.v1.card.create 创建 card_json，schema=2.0、config.streaming_mode=true，body 包含 element_id=content 的 Markdown 元素。通过 im.message.reply 发送 msg_type=interactive 的卡片引用，再调用 cardkit.v1.cardElement.content 更新文本，以递增 sequence 和独立操作 UUID 控制顺序。正文出现前展示活动摘要。之后只发送可继续追加的累计正文预览，最多取开头 3,000 个码点，避免状态变化、换行分片及缓存截断反复替换已显示的正文。最终结果写入首片后清除单独的后台状态，再调用 card.settings 关闭 streaming_mode，并设置最多 100 个码点的摘要。清除后台状态遇到可重试错误时，在当前投递窗口内以相同的 sequence 和 UUID 再尝试一次。清理仍失败时保留已确认的首片，继续关闭卡片并投递剩余分片或终态提醒。关闭失败时记录日志，任务清理阶段再以 3 秒窗口尝试关闭。卡片状态保存在当前任务内存中。
 
 最终结果每片最多取 3,000 个原文码点，优先在后半段换行处切分。常见反引号或波浪线代码围栏跨段时补齐闭合与重新打开标记，保留原文。首片替换同一卡片的预览，余下分片按序发送 post，内容为 zh_cn.content 中的 md 元素。控制回复和 /result 也使用该富文本路径。分片限制及围栏上限使序列化内容低于 28,000 字节，极长表格或行内标记跨段可能影响格式。模型输出中的 at 标签前缀会转义，避免解析为飞书群成员通知。
 
@@ -272,7 +276,7 @@ CardKit 创建或正文更新失败，或卡片引用发送被 API 明确永久�
 
 | 变量 | 默认值/要求 |
 |---|---|
-| FEISHU_APP_ID / FEISHU_APP_SECRET / FEISHU_BOT_OPEN_ID | 默认不填写，首次扫码后保存；手动模式三项必须同时提供；Compose 显式映射，空白保持扫码模式 |
+| FEISHU_APP_ID / FEISHU_APP_SECRET / FEISHU_BOT_OPEN_ID | 默认不填写，首次扫码后保存；手动模式三项必须同时提供，App ID 为 `cli_` 后接 16 位十六进制字符；Compose 显式映射，空白保持扫码模式 |
 | FEISHU_APP_NAME | 首次扫码创建的预设名称，默认 AgentBridge；去除首尾空白，空值使用默认值；Compose 显式映射，不修改已有应用 |
 | FEISHU_SELECT_EXISTING_APP | 仅接受 true/false，默认 false；true 时首次扫码确认页可选择已有应用并增量授权；Compose 显式映射 |
 | ALLOWED_USERS | 逗号分隔 open_id；自动模式默认扫码者，手动模式必须至少一个；Compose 显式映射 |

@@ -1,6 +1,7 @@
 /** CardKit 流式生命周期、富文本降级、Markdown 分片与续发去重。 */
 import { createHash } from 'node:crypto';
-import { DeliveryError } from './delivery-error.ts';
+import { setTimeout as delay } from 'node:timers/promises';
+import { DeliveryError, isRetryableDelivery } from './delivery-error.ts';
 import type { Inbound, TaskReply } from './types.ts';
 import { TaskState, TaskLimits } from './task.ts';
 
@@ -182,18 +183,32 @@ export class FeishuReplies {
           await this.transport.update(state.card, markdown(content), sequence, id(state.card, 'update', sequence), signal);
           state.accepted = content;
         }
-        if (state.activity !== activity) {
-          const sequence = ++state.sequence;
-          await this.transport.updateActivity(state.card, markdown(activity), sequence, id(state.card, 'activity', sequence), signal);
-          state.activity = activity;
-        }
+        if (!final) state.preview = preview;
       } catch (error) {
         // 长任务可能遇到远端流式状态过期；仅降级消息渠道，不取消执行中的 Claude。
         signal?.throwIfAborted(); state.fallback = true; this.warn('stream-update', error);
       }
+      if (!state.fallback && state.activity !== activity) {
+        const card = state.card;
+        const sequence = ++state.sequence;
+        const uuid = id(card, 'activity', sequence);
+        const update = () => this.transport.updateActivity(card, markdown(activity), sequence, uuid, signal);
+        try {
+          await update().catch(async error => {
+            if (!final || signal?.aborted || !isRetryableDelivery(error)) throw error;
+            await delay(250, undefined, { signal });
+            await update();
+          });
+          state.activity = activity;
+        } catch (error) {
+          if (!final || !content) signal?.throwIfAborted();
+          // Activity is optional once the card has visible body content.
+          if (!state.accepted) state.fallback = true;
+          this.warn(final ? 'stream-activity-clear' : 'stream-activity', error);
+        }
+      }
     }
     if (!final) {
-      if (!state.fallback) state.preview = preview;
       if (state.fallback) {
         const notice = `任务正在执行，完成后通知你。\n任务编号：${reply.id}\n/status 查看进度；/cancel ${reply.id} 取消。`;
         await this.posts(m, notice, [notice], 0, signal, state);

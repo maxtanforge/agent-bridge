@@ -29,6 +29,7 @@ FROM base AS runtime
 COPY --from=production-dependencies /app/node_modules ./node_modules
 COPY --from=build /app/package.json ./package.json
 COPY --from=build /app/dist ./dist
+COPY --chmod=0644 src/claude-attribution.json /etc/claude-code/managed-settings.d/10-agentbridge-attribution.json
 RUN mkdir -p /data/bridge /data/workspace /data/claude \
     && chown -R node:node /data
 ENV NODE_ENV=production HOME=/home/node CLAUDE_CONFIG_DIR=/data/claude
@@ -36,4 +37,5 @@ USER node
 
 RUN node --version && pnpm --version && git --version && ssh -V && rg --version \
     && test -w /data/bridge && test -w /data/workspace && test -w /data/claude
+RUN --network=none WORKSPACE_ROOT=/data/workspace node dist/index.cjs --check
 CMD ["node", "dist/index.cjs"]

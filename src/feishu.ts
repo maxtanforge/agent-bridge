@@ -8,6 +8,7 @@ import type { Logger } from 'pino';
 import type { Channel, Inbound, TaskReply, PromptAttachment } from './types.ts';
 import { ActivityElementId, ContentElementId, FeishuReplies, richPost, streamCard } from './feishu-replies.ts';
 import { errorFacts } from './diagnostics.ts';
+import { feishuAppIdSchema } from './config.ts';
 
 const eventSchema = z.object({
   sender: z.object({ sender_type: z.literal('user'), sender_id: z.object({ open_id: z.string().min(1) }) }),
@@ -30,7 +31,8 @@ export function normalizeInbound(raw: unknown, account: string, bot: string): In
   const unmentioned = m.chat_type === 'group' && !mentions.length;
   if (unmentioned && !m.parent_id) return;
   const base = { account, chat: m.chat_id, thread: m.thread_id ?? '', user: sender.sender_id.open_id, id: m.message_id, text: '',
-    ...(m.parent_id ? { replyTo: m.parent_id } : {}), ...(unmentioned ? { unmentioned: true } : {}) };
+    ...(m.parent_id ? { replyTo: m.parent_id } : {}), ...(m.chat_type === 'group' ? { group: true } : {}),
+    ...(unmentioned ? { unmentioned: true } : {}) };
   if (m.message_type === 'image' || m.message_type === 'file') {
     try {
       if (m.content.length > 64000) throw new Error('metadata too large');
@@ -136,7 +138,7 @@ export class Feishu implements Channel {
   async start(handle: (m: Inbound) => Promise<void>,
     options: { onFatal?: () => void; timeoutMs?: number } = {}) {
     if (!this.closed) throw new Error('Feishu already started');
-    if (!/^cli_[0-9a-fA-F]{16}$/.test(this.appId)) throw new Error('Invalid Feishu app ID');
+    if (!feishuAppIdSchema.safeParse(this.appId).success) throw new Error('Invalid Feishu app ID');
     const dispatcher = new lark.EventDispatcher({}).register({
       'im.message.receive_v1': data => {
         const m = normalizeInbound(data, this.appId, this.bot);
@@ -169,10 +171,11 @@ export class Feishu implements Channel {
     } catch (error) { throw deliveryFailure(error); }
   }
   async question(m: Inbound, text: string, questionId: string, signal?: AbortSignal) {
-    let content = richPost(text);
+    const hint = m.group ? '群聊中请先 @机器人，再发送回答或 /answer 命令。\n\n' : '';
+    let content = richPost(hint + text);
     if (Buffer.byteLength(content) > 28000) {
-      await this.send(m, text, signal);
-      content = richPost('问题内容已分段发送，请回复本条消息回答；/questions 重新查看。');
+      await this.send(m, hint + text, signal);
+      content = richPost(hint + '问题内容已分段发送，请回复本条消息回答；/questions 重新查看。');
     }
     return this.reply(m, MsgType.Post, content, questionId, signal);
   }

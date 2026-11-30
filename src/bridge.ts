@@ -223,11 +223,14 @@ export class Bridge {
   }
   async handle(m: Inbound) {
     if (this.stopping || !this.options.users.includes(m.user)) return;
-    const questionReply = this.features.interactions.matches(this.key(m), m.replyTo);
-    if (m.unmentioned && !questionReply) return;
+    const key = this.key(m);
+    const interactions = this.features.interactions;
+    const questionReference = interactions.reference(key, m.replyTo);
+    const command = isControlCommand(m.text);
+    const queueInput = /^\/queue\s+([\s\S]*)$/.exec(m.text);
+    if (m.unmentioned && (!questionReference || command || queueInput)) return;
     // ── 鉴权与去重：控制命令独立去重，普通任务在入队/接纳事务中去重 ──
     const messageKey = JSON.stringify(['feishu', m.account, m.id]);
-    const queueInput = /^\/queue\s+([\s\S]*)$/.exec(m.text);
     const enqueue = !!queueInput;
     if (queueInput) {
       m = { ...m, text: queueInput[1].trim() };
@@ -236,7 +239,7 @@ export class Bridge {
         await this.send(m, '用法：/queue <任务内容> 显式排队；单独 /queue 查看队列。'); return;
       }
     }
-    const control = m.rejection || (!enqueue && isControlCommand(m.text));
+    const control = m.rejection || (!enqueue && command);
     if (control) {
       try { if (!this.db.claim(messageKey)) return; } catch (error) { this.report(error, 'claim'); return; }
       if (m.rejection) { await this.send(m, m.rejection); return; }
@@ -284,14 +287,15 @@ export class Bridge {
         return;
       }
     }
-    // ACP answers take precedence over task admission, but never bypass owner scope or message deduplication.
-    if (!enqueue && !m.text.startsWith('/') && (questionReply || this.features.interactions.count(this.key(m)) > 0)) {
+    // An exact question reply can contain a path. Unrelated slash input still goes to Claude.
+    const staleReply = questionReference && !interactions.has(key, questionReference);
+    if (!enqueue && (questionReference || (!m.text.startsWith('/') && interactions.count(key) > 0))) {
       try { if (!this.db.claim(messageKey)) return; } catch (error) { this.report(error, 'claim'); return; }
-      const questionId = this.features.interactions.target(this.key(m), m.replyTo);
-      const response = m.attachment ? '当前正在等待文字回答，请直接回复选项或文字；本附件未加入队列。'
-        : this.features.interactions.reply(this.key(m), m.text, m.replyTo);
-      if (response && questionId && this.features.interactions.has(this.key(m), questionId)) {
-        await this.features.interactions.notify(this.key(m), questionId, response, (text, id) => this.question(m, text, id));
+      const questionId = questionReference ?? interactions.target(key);
+      const response = m.attachment && !staleReply ? '当前正在等待文字回答，请直接回复选项或文字；本附件未加入队列。'
+        : interactions.reply(key, m.text, m.replyTo);
+      if (response && questionId && interactions.has(key, questionId)) {
+        await interactions.notify(key, questionId, response, (text, id) => this.question(m, text, id));
       } else if (response) await this.send(m, response);
       return;
     }

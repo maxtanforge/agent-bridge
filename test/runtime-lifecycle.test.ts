@@ -167,3 +167,21 @@ for (const interruptedBy of ['cancel', 'disconnect']) {
     }
   }));
 }
+
+test('the inner Claude worker can fail the background wait while the adapter process remains alive', async () => scenario({}, async (rt, calls) => {
+  const session = await rt.open(undefined, () => {}, permission);
+  const adapter = rt.process!;
+  const run = rt.prompt(session, 'background-worker-exit');
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const timeout = new Promise<string>(resolve => { timer = setTimeout(() => resolve('still waiting'), 1000); });
+    await assert.rejects(Promise.race([run, timeout]), /Claude worker connection was lost/);
+    assert.equal(adapter.exitCode, null);
+    assert.ok(calls().find(c => c.method === 'initialize').params.clientCapabilities._meta.jetbrains.air.capabilities.includes('sessionFailure'));
+  } finally { clearTimeout(timer); }
+}));
+
+test('a typed provider error in an end_turn response is not recorded as success', async () => scenario({}, async rt => {
+  const session = await rt.open(undefined, () => {}, permission);
+  await assert.rejects(rt.prompt(session, 'foreground-provider-error'), /Claude prompt failed/);
+}));

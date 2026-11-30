@@ -8,6 +8,7 @@ import { loadRuntimeConfig } from './runtime-config.ts';
 import { Feishu } from './feishu.ts';
 import { Bridge } from './bridge.ts';
 import { accessSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
 import { errorFacts } from './diagnostics.ts';
 import { dirname, join } from 'node:path';
 import { resolveFeishu, SetupError } from './bootstrap.ts';
@@ -51,6 +52,12 @@ async function main() {
       }));
     startup.signal.throwIfAborted();
     if (checkOnly) {
+      // Adapter 自身的 --version 不会加载 Claude，--cli 才会将版本参数转发给原生二进制。
+      const probe = spawnSync(process.execPath, [runtime.entry, '--cli', '--version'], {
+        cwd, env: { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot },
+        stdio: 'ignore', timeout: 10000, killSignal: 'SIGKILL', windowsHide: true,
+      });
+      if (probe.error || probe.status !== 0) throw new SetupError('Claude native CLI check failed; verify installation of the platform-specific dependency.');
       log.info('Configuration and runtime dependency check passed');
       if (!binding) log.info('Feishu binding required on first normal startup; no network requests made');
       return;

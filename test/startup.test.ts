@@ -1,10 +1,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, existsSync, readFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 test('--version prints the package version without configuration or registration', () => {
   const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
@@ -20,10 +20,44 @@ test('fresh --check works without a gateway and writes no credentials', () => {
   const run = spawnSync(process.execPath, [fileURLToPath(new URL('../src/main.ts', import.meta.url)), '--check'], {
     env: { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, WORKSPACE_ROOT: data,
       DATABASE_PATH: join(data, 'bridge.db') },
-    encoding: 'utf8', timeout: 10000,
+    // Leave room for startup and cleanup around the CLI probe's own 10-second timeout.
+    encoding: 'utf8', timeout: 20000,
   });
-  assert.equal(run.status, 0, run.stderr + run.stdout);
+  assert.equal(run.status, 0, run.error?.message ?? run.stderr + run.stdout);
   assert.match(run.stdout, /Feishu binding required/);
+  assert.equal(existsSync(join(data, 'feishu-binding.json')), false);
+  assert.equal(existsSync(join(data, 'bridge.db')), false);
+});
+
+test('--check fails when the adapter cannot launch its native CLI', () => {
+  const data = mkdtempSync(join(tmpdir(), 'bridge-startup-'));
+  const manifest = pathToFileURL(join(data, 'package.json')).href;
+  const main = new URL('../src/main.ts', import.meta.url).href;
+  mkdirSync(join(data, 'dist'));
+  writeFileSync(join(data, 'package.json'), '{}');
+  writeFileSync(join(data, 'dist', 'index.js'), `
+    if (process.argv.slice(2).join(' ') === '--cli --version') {
+      console.error('native-cli-fixture-sensitive');
+      process.exitCode = 1;
+    }
+  `);
+  const source = `import { registerHooks } from 'node:module';
+    registerHooks({ resolve(specifier, context, next) {
+      if (specifier === '@agentclientprotocol/claude-agent-acp/package.json') {
+        return { url: ${JSON.stringify(manifest)}, shortCircuit: true };
+      }
+      return next(specifier, context);
+    } });
+    await import(${JSON.stringify(main)});`;
+  const run = spawnSync(process.execPath, ['--input-type=module', '-e', source, '--', '--check'], {
+    env: { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, WORKSPACE_ROOT: data,
+      DATABASE_PATH: join(data, 'bridge.db') },
+    encoding: 'utf8', timeout: 20000,
+  });
+  const output = run.stdout + run.stderr;
+  assert.equal(run.status, 1, run.error?.message ?? output);
+  assert.match(output, /Claude native CLI check failed/);
+  assert.doesNotMatch(output, /native-cli-fixture-sensitive/);
   assert.equal(existsSync(join(data, 'feishu-binding.json')), false);
   assert.equal(existsSync(join(data, 'bridge.db')), false);
 });

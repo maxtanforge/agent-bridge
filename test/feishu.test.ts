@@ -25,6 +25,22 @@ test('question delivery returns the platform message ID for precise answers', as
   assert.equal(await f.question(m, 'Choose one', 'question-id'), 'question-reply');
 });
 
+test('group questions tell users to @ the bot, including the anchor for a split question', async () => {
+  const f = channel(); const sent: string[] = [];
+  f.client.im.message.reply = async p => {
+    sent.push(JSON.parse(p.data.content).zh_cn.content[0][0].text);
+    return { code: 0, data: { message_id: `part-${sent.length}` } };
+  };
+  const group = normalizeInbound(event('@_user_1 hello', 'text', 'group'), 'app', 'bot')!;
+  await f.question(m, 'Choose one', 'private-question');
+  assert.equal(sent.at(-1), 'Choose one');
+  await f.question(group, 'Choose one', 'group-question');
+  assert.match(sent.at(-1)!, /群聊.*@机器人/);
+  const anchor = await f.question(group, '问题说明'.repeat(3000), 'group-anchor');
+  assert.equal(anchor, `part-${sent.length}`);
+  assert.match(sent.at(-1)!, /群聊.*@机器人/);
+});
+
 test('long questions retain a replyable anchor after all content chunks', async () => {
   const f = channel(); const sent: any[] = []; const controller = new AbortController();
   f.client.im.message.reply = async p => {

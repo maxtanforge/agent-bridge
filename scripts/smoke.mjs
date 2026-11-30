@@ -14,7 +14,7 @@ assert.equal(version.status, 0, version.error?.message ?? version.stdout + versi
 assert.equal(version.stdout.trim(), JSON.parse(readFileSync(resolve(root, 'package.json'), 'utf8')).version);
 const env = {
   PATH: process.env.PATH, SystemRoot: process.env.SystemRoot,
-  FEISHU_APP_ID: 'smoke-app', FEISHU_APP_SECRET: 'smoke-secret', FEISHU_BOT_OPEN_ID: 'smoke-bot',
+  FEISHU_APP_ID: 'cli_0123456789abcdef', FEISHU_APP_SECRET: 'smoke-secret', FEISHU_BOT_OPEN_ID: 'smoke-bot',
   ALLOWED_USERS: 'smoke-user', WORKSPACE_ROOT: root,
   ANTHROPIC_BASE_URL: 'https://gateway.example.invalid',
 };
@@ -29,4 +29,4 @@ const firstStart = spawnSync(process.execPath, [entry, '--check'], { cwd: root, 
 assert.equal(firstStart.status, 0, firstStart.error?.message ?? `${firstStart.stdout}\n${firstStart.stderr}`);
 assert.match(firstStart.stdout, /Feishu binding required/);
 assert.equal(existsSync(resolve(fresh, 'feishu-binding.json')), false);
-console.log('Bundled entry, imports, configuration and external adapter resolution passed. No network or model calls.');
+console.log('Bundled entry, imports, configuration, adapter and native CLI checks passed.');

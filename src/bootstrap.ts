@@ -3,12 +3,13 @@ import { mkdirSync, readFileSync, writeFileSync, renameSync, unlinkSync } from '
 import { dirname } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
+import { feishuAppIdSchema } from './config.ts';
 
 export class SetupError extends Error {
   constructor(message: string) { super(message); this.name = 'SetupError'; }
 }
 const bindingSchema = z.object({
-  version: z.literal(1), appId: z.string().min(1), appSecret: z.string().min(1),
+  version: z.literal(1), appId: feishuAppIdSchema, appSecret: z.string().min(1),
   brand: z.enum(['feishu', 'lark']), ownerOpenId: z.string().min(1).optional(), botOpenId: z.string().min(1).optional(),
 });
 type Binding = z.infer<typeof bindingSchema>;
@@ -50,7 +51,9 @@ export async function resolveFeishu(env: NodeJS.ProcessEnv,
     if (!present('FEISHU_APP_ID') || !present('FEISHU_APP_SECRET') || !present('FEISHU_BOT_OPEN_ID') || !validUsers(allowed)) {
       throw new SetupError('手动飞书配置不完整：需同时设置 App ID、App Secret、Bot open_id 和 ALLOWED_USERS；扫码模式请移除这三个应用字段。');
     }
-    return { FEISHU_APP_ID: env.FEISHU_APP_ID!, FEISHU_APP_SECRET: env.FEISHU_APP_SECRET!, FEISHU_BOT_OPEN_ID: env.FEISHU_BOT_OPEN_ID!, ALLOWED_USERS: allowed! };
+    const appId = feishuAppIdSchema.safeParse(env.FEISHU_APP_ID);
+    if (!appId.success) throw new SetupError('飞书 App ID 格式无效，需为 cli_ 后接 16 位十六进制字符。');
+    return { FEISHU_APP_ID: appId.data, FEISHU_APP_SECRET: env.FEISHU_APP_SECRET!, FEISHU_BOT_OPEN_ID: env.FEISHU_BOT_OPEN_ID!, ALLOWED_USERS: allowed! };
   }
   let binding = readBinding(options.path);
   if (!binding) {

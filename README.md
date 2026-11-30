@@ -35,7 +35,7 @@ pnpm test
 
 `pnpm build` 先用 TypeScript 编译到 `.build`，再由 ncc 通过 CommonJS 入口打包到 `dist/index.cjs`，兼容飞书 SDK 的 `__dirname` 使用。Bridge 应用代码和可打包依赖合并为单入口；ncc 生成的资源文件也应随整个 `dist` 目录交付。Claude ACP 作为外部子进程依赖保留，不能仅凭单个 JS 文件运行 Agent。
 
-`pnpm test:bundle` 验证真实打包入口、模块加载、配置和外部 Adapter 路径解析，不连接飞书或调用模型。填写 `.env` 后可用 `pnpm start --check` 做启动前检查；尚未绑定时会提示首次启动需要扫码，检查本身不会创建应用、打印二维码或写入绑定文件。`node src/main.ts --version` 或 `node dist/index.cjs --version` 可查询 package 版本，不需要配置凭据或启动服务。
+`pnpm test:bundle` 验证打包入口、模块加载、配置和 Adapter 启动原生 Claude CLI 的能力。填写 `.env` 后可用 `pnpm start --check` 做离线启动检查；尚未绑定时会提示首次启动需要扫码，检查本身不会创建应用、打印二维码或写入绑定文件。`node src/main.ts --version` 或 `node dist/index.cjs --version` 可查询 package 版本，不需要配置凭据或启动服务。
 
 直接依赖和开发依赖使用 `^`，具体安装版本由 `pnpm-lock.yaml` 固定。升级时核对 npm 官方最新稳定版本并重新验证。TypeScript 7 与 Claude SDK 均包含平台二进制，应使用完整安装，不能全局跳过 optionalDependencies；protobufjs 的可选 postinstall 明确忽略。
 

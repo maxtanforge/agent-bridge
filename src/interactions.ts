@@ -127,10 +127,10 @@ function draft(p: Pending, id: string) {
 export class Interactions {
   private pending = new Map<string, Pending>();
   private references = new Map<string, string>();
-  matches(key: string, replyTo?: string) { return !!replyTo && this.references.has(JSON.stringify([key, replyTo])); }
-  target(key: string, replyTo?: string) {
-    const reference = replyTo && this.references.get(JSON.stringify([key, replyTo]));
-    if (reference) return reference;
+  reference(key: string, replyTo?: string) {
+    return replyTo ? this.references.get(JSON.stringify([key, replyTo])) : undefined;
+  }
+  target(key: string) {
     const requests = [...this.pending].filter(([, p]) => p.key === key);
     return requests.length === 1 ? requests[0][0] : undefined;
   }
@@ -151,7 +151,7 @@ export class Interactions {
   list(key: string) { return [...this.pending.entries()].filter(([, p]) => p.key === key).map(([id, p]) => ({ id, text: Object.keys(p.answers).length || p.skipped.size ? draft(p, id) : render(p.question, id) })); }
   text(key: string) { return this.list(key).map(item => item.text).join('\n\n') || '当前没有等待回答的问题。'; }
   reply(key: string, input: string, replyTo?: string): string | undefined {
-    const id = replyTo && this.references.get(JSON.stringify([key, replyTo]));
+    const id = this.reference(key, replyTo);
     if (id) return this.answer(key, id, input);
     const pending = [...this.pending.entries()].filter(([, p]) => p.key === key);
     if (!pending.length) return;

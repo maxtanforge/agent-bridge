@@ -49,6 +49,45 @@ test('background activity changes on a separate card element while the answer on
   assert.ok(JSON.parse(streamCard()).body.elements.some((element: { element_id: string }) => element.element_id === 'activity'));
 });
 
+test('a failed progress activity patch keeps accepted answer text on the card', async () => {
+  for (const finalText of ['answer', 'answer with summary']) {
+    const { calls, replies, transport } = fixture();
+    await replies.task(message, { id: 't', state: 'running', text: 'answer', backgroundActivity: '后台还有 2 项' });
+    const updateActivity = transport.updateActivity;
+    transport.updateActivity = async () => { throw new Error('activity patch failed'); };
+    await replies.task(message, { id: 't', state: 'running', text: 'answer', backgroundActivity: '后台还有 1 项' });
+    transport.updateActivity = updateActivity;
+    await replies.task(message, { id: 't', state: 'completed', text: finalText });
+    assert.deepEqual(calls.filter(c => c.op === 'post'), []);
+    assert.deepEqual(calls.filter(c => c.op === 'activity').map(c => c.text), ['后台还有 2 项', '']);
+    assert.equal(calls.filter(c => c.op === 'update').at(-1)?.text, finalText);
+    assert.equal(calls.find(c => c.op === 'close')?.text, finalText);
+  }
+});
+
+test('a failed activity-only patch falls back when the card has no accepted body', async () => {
+  const { calls, replies, transport } = fixture();
+  transport.updateActivity = async () => { throw new Error('activity patch failed'); };
+  await replies.task(message, { id: 't', state: 'running', text: '', backgroundActivity: '后台等待' });
+  await replies.task(message, { id: 't', state: 'completed', text: 'answer' });
+  const posts = calls.filter(c => c.op === 'post');
+  assert.equal(posts.length, 2);
+  assert.match(String(posts[0].text), /正在执行/);
+  assert.equal(posts[1].text, 'answer');
+});
+
+test('aborting a progress activity patch preserves the accepted preview for the next update', async () => {
+  const { calls, replies, transport } = fixture();
+  const controller = new AbortController();
+  transport.updateActivity = async () => { controller.abort(); controller.signal.throwIfAborted(); };
+  await assert.rejects(replies.task(message, { id: 't', state: 'running', text: 'answer', backgroundActivity: '后台等待' }, controller.signal),
+    { name: 'AbortError' });
+  await replies.task(message, { id: 't', state: 'running', text: '', activity: '正在整理' });
+  await replies.task(message, { id: 't', state: 'completed', text: 'answer' });
+  assert.deepEqual(calls.filter(c => c.op === 'update').map(c => c.text), ['answer']);
+  assert.deepEqual(calls.filter(c => c.op === 'post'), []);
+});
+
 test('long stream completion reminder is deduplicated and activity is removed from final', async () => {
   const { calls, replies } = fixture();
   await replies.task(message, { id: 't', state: 'running', text: '', activity: '正在测试' });
@@ -115,6 +154,41 @@ test('closing failure does not duplicate an already accepted answer', async () =
   await replies.task(message, { id: 't', state: 'completed', text: 'answer' });
   assert.equal(calls.filter(c => c.op === 'post').length, 0);
   await replies.forget(message, 't');
+});
+test('a transient final activity clear is retried before closing without resending the body', async () => {
+  const { replies, transport, calls } = fixture();
+  await replies.task(message, { id: 't', state: 'running', text: 'draft', backgroundActivity: '后台等待' });
+  const clears: { sequence: number; uuid: string }[] = [];
+  transport.updateActivity = async (_card, text, sequence, uuid) => {
+    assert.equal(text, '');
+    clears.push({ sequence, uuid });
+    if (clears.length === 1) throw apiDeliveryFailure(99991400);
+    calls.push({ op: 'clear' });
+  };
+  const final = { id: 't', state: 'completed' as const, text: 'answer', notifyCompletion: true };
+  await replies.task(message, final);
+  await replies.task(message, final);
+  assert.equal(clears.length, 2);
+  assert.deepEqual(clears[1], clears[0]);
+  assert.deepEqual(calls.slice(-4).map(c => c.op), ['update', 'clear', 'close', 'post']);
+  assert.match(String(calls.at(-1)?.text), /任务已完成，结果见任务卡片/);
+});
+
+test('a failed final activity clear preserves the accepted card chunk and completion delivery', async () => {
+  for (const text of ['answer', 'a'.repeat(3000) + 'continued']) {
+    const { replies, transport, calls } = fixture();
+    await replies.task(message, { id: 't', state: 'running', text: 'draft', backgroundActivity: '后台等待' });
+    transport.updateActivity = async () => { throw new Error('cannot clear background activity'); };
+    const final = { id: 't', state: 'completed' as const, text, notifyCompletion: true };
+    await replies.task(message, final);
+    await replies.task(message, final);
+    const [first, ...rest] = splitReply(text);
+    assert.equal(calls.find(c => c.op === 'close')?.text, first);
+    const posts = calls.filter(c => c.op === 'post').map(c => c.text);
+    assert.equal(posts.length, 1);
+    if (rest.length) assert.deepEqual(posts, rest);
+    else assert.match(String(posts[0]), /任务已完成，结果见任务卡片/);
+  }
 });
 test('Markdown chunks preserve fenced code, Unicode and byte limits without truncation', () => {
   const chunks = splitReply('```ts\n' + 'const x = "😀";\n'.repeat(600) + '```\nEND');

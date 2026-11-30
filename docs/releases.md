@@ -25,9 +25,9 @@ Release Please Action 固定为官方 `v5.0.0` 的提交 SHA，使用 Node 24 �
 2. 在 Settings → Actions → General 中允许 GitHub Actions 创建 Pull Request。工作流为 Release Please 声明 `contents: write`、`issues: write`、`pull-requests: write`，为 GHCR 发布声明 `packages: write`；签名 job 及调用方还声明 `id-token: write`，用于获取 OIDC 身份。组织策略也需允许这些操作。
 3. 默认使用内置 `GITHUB_TOKEN`，不需要配置 Docker Hub 密钥。首次发布后在 GitHub Packages 检查镜像可见性；私有镜像需要拉取凭据。
 
-如果希望自动创建的发布 PR 也触发普通 `pull_request` CI，可配置可创建 PR、发布 Release 的 PAT 或 GitHub App token 为仓库 secret `RELEASE_PLEASE_TOKEN`。未配置时使用 `GITHUB_TOKEN`，其创建的 PR 不会自动触发 CI；合并前可在 Actions → Docker image → Run workflow 中选择发布 PR 的分支，保持 `release-tag` 为空以运行检查。若仓库要求 PR 检查状态，建议配置专用 token。镜像发布任务始终重新运行测试，并校验发布版本。
+默认 `GITHUB_TOKEN` 创建或更新发布 PR 时，`opened`、`synchronize` 和 `reopened` 事件产生的 `pull_request` 检查需要批准。拥有仓库写权限的维护者可在 PR 合并区点击 **Approve workflows to run**，然后等待所需检查通过。若希望检查自动运行，可将有权创建 PR 和发布 Release 的 PAT 或 GitHub App 安装访问令牌配置为仓库 secret `RELEASE_PLEASE_TOKEN`。见 [GitHub 的 GITHUB_TOKEN 事件触发规则](https://docs.github.com/en/actions/concepts/security/github_token#when-github_token-triggers-workflow-runs)。
 
-这是 GitHub 的事件触发限制，参见 [Release Please 凭据与工作流说明](https://github.com/googleapis/release-please-action#github-credentials)。发布流程直接调用可复用的 Docker workflow，因此默认 token 创建标签后也能继续构建镜像，无需依赖标签或 Release 事件再次触发。
+发布流程直接调用可复用的 Docker workflow，因此默认 token 创建标签后也能继续校验发布版本、运行测试和构建镜像。
 
 ## 日常发布
 
@@ -62,13 +62,13 @@ Release Please 会据此更新发布 PR。使用 squash merge 时，应确保最
 | 直接推送 `dev`，或 PR 目标为 `dev` | 当前未配置自动 CI，不构建镜像 | 否 |
 | PR 目标为 `main`（包括 `dev → main`） | 类型检查、测试和 Docker 构建，作为合入前验证 | 否 |
 | 普通提交进入 `main` | 类型检查、测试和 Docker 构建；Release Please 创建或更新发布 PR | 否 |
-| 合并发布 PR，由 Release workflow 调用发布任务 | 检出确切版本标签，校验版本、测试并构建镜像 | 是，包含 Cosign 签名和验签 |
+| 合并发布 PR，由 Release workflow 调用发布任务 | 从版本标签获取提交，校验版本、运行测试并用同一提交构建镜像 | 是，包含 Cosign 签名和验签 |
 | 手动运行 Docker image，`release-tag` 留空 | 检查所选分支并构建镜像，包括手动选择 `dev` 的情况 | 否 |
 | 在 `main` 手动运行 Docker image，填写已有 `release-tag` | 检出指定标签，重新校验、构建并发布 | 是 |
 
-日常开发可在本地运行 `pnpm typecheck`、`pnpm test`、`pnpm build` 和 `pnpm test:bundle`，不必每次构建 Docker 镜像。Dockerfile 构建阶段会执行打包和 bundle smoke check。没有发布标签的构建不登录 GHCR、不推送或签名镜像。发布仅允许从 `main` 的 workflow 发起；手动选择其他分支时必须保持 `release-tag` 为空。自动生成的发布 PR 是否触发 CI，还受前述 GitHub token 事件限制影响；若运行显示需要批准，需先处理运行提示并检查最终结果。
+日常开发可在本地运行 `pnpm typecheck`、`pnpm test`、`pnpm build` 和 `pnpm test:bundle`。Dockerfile 构建阶段会执行打包和 bundle smoke check；最终镜像还会在生产依赖裁剪后，以 `node` 用户在禁用网络的环境中执行 `--check`，确认原生 Claude CLI 可运行。没有发布标签的构建不登录 GHCR、不推送或签名镜像。发布仅允许从 `main` 的 workflow 发起；手动选择其他分支时必须保持 `release-tag` 为空。
 
-Release Please 创建 Release 后，调用 Docker image 工作流并传入确切的标签；测试和构建都检出该标签，而非随后变化的 `main`。发布前检查：
+Release Please 创建 Release 后，调用 Docker image 工作流并传入确切的标签。测试 job 检出此标签并记录提交 SHA，镜像 job 使用同一个 SHA 构建。自动发布与手动重试按标签串行，同一标签的后续运行不会取消正在进行的发布。发布前检查以下条件。
 
 - `package.json` 是稳定的 `major.minor.patch` 版本。
 - Git 标签严格等于 `v` 加 package 版本。

@@ -23,6 +23,33 @@ test('an idle shell session settles after the command exits without a follow-up'
   } finally { controller.abort(); }
 });
 
+for (const typing of ['foreground', 'foreground-with-stale-frame', 'snapshot-after-idle']) {
+  test(`a shell moved to the background settles with type from ${typing}`, async t => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const run = new ClaudeBackground();
+    const controller = new AbortController();
+    try {
+      if (typing !== 'snapshot-after-idle') {
+        event(run, 'task_started', { task_id: 'shell', run_id: '02', task_type: 'local_bash', is_backgrounded: false });
+        if (typing === 'foreground-with-stale-frame') {
+          event(run, 'task_started', { task_id: 'shell', run_id: '01', task_type: 'local_bash', is_backgrounded: false });
+        }
+        assert.equal(run.tracked, false);
+      }
+      event(run, 'task_updated', { task_id: 'shell', run_id: '02', patch: { is_backgrounded: true } });
+      event(run, 'session_state_changed', { state: 'idle' });
+      if (typing === 'snapshot-after-idle') {
+        event(run, 'background_tasks_changed', { tasks: [{ task_id: 'shell', run_id: '02', task_type: 'local_bash' }] });
+      }
+      const settled = run.drain(controller.signal);
+      event(run, 'task_notification', { task_id: 'shell', run_id: '02', status: 'completed' });
+      await nextTurn();
+      t.mock.timers.tick(TaskLimits.BackgroundFollowupGraceMs);
+      assert.equal(await Promise.race([settled.then(() => 'done'), nextTurn('pending')]), 'done');
+    } finally { controller.abort(); }
+  });
+}
+
 test('a resumed background subagent without a run ID holds the task', () => {
   const run = new ClaudeBackground();
   event(run, 'task_started', { task_id: 'review', task_type: 'local_agent', is_backgrounded: true });
@@ -46,5 +73,27 @@ test('an early idle cannot hide the error result of a native follow-up', async (
     run.apply({ type: 'result', origin, is_error: true, num_turns: 1 });
     await settled;
     assert.equal(run.followupFailed, true);
+  } finally { controller.abort(); }
+});
+
+test('a batched follow-up consumes placeholders and still waits for the shared result', async () => {
+  const run = new ClaudeBackground();
+  const controller = new AbortController();
+  const first = { kind: 'task-notification', runId: '01' };
+  const last = { kind: 'task-notification', runId: '02' };
+  try {
+    for (const id of ['first', 'last']) {
+      event(run, 'task_started', { task_id: id, task_type: 'local_agent', is_backgrounded: true });
+      event(run, 'task_notification', { task_id: id, status: 'completed' });
+    }
+    run.apply({ type: 'user', origin: first });
+    run.apply({ type: 'result', origin: first, is_error: false, num_turns: 0 });
+    event(run, 'session_state_changed', { state: 'idle' });
+    const settled = run.drain(controller.signal);
+    assert.equal(await Promise.race([settled.then(() => 'done'), nextTurn('pending')]), 'pending');
+    run.apply({ type: 'user', origin: last });
+    run.apply({ type: 'result', origin: last, is_error: false, num_turns: 1 });
+    assert.equal(await Promise.race([settled.then(() => 'done'), nextTurn('pending')]), 'done');
+    assert.equal(run.followupFailed, false);
   } finally { controller.abort(); }
 });

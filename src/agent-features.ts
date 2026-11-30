@@ -18,6 +18,7 @@ export class AgentFeatures {
   begin(m: Inbound, onActivity?: (text: string) => void) {
     const key = this.ports.key(m); const state = new AgentState(this.ports.workspace);
     const run: Run = { key, state, executing: false, abort: new AbortController() };
+    const waitingForAnswer = m.group ? '等待你回答，请 @机器人后回复；/questions 查看。' : '等待你回答，直接回复即可；/questions 查看。';
     this.current = run; this.states.delete(key); this.states.set(key, state);
     while (this.states.size > 128) this.states.delete(this.states.keys().next().value!);
     const hooks: RuntimeHooks = { ...this.db.preferences(key),
@@ -25,18 +26,18 @@ export class AgentFeatures {
         if (this.current !== run || run.abort.signal.aborted) return;
         state.apply(event);
         if (event.type === 'background' || (event.type === 'update' && ['tool_call', 'tool_call_update', 'plan'].includes(String(event.update.sessionUpdate)))) {
-          onActivity?.(this.interactions.count(key) ? '等待你回答，直接回复即可；/questions 查看。' : state.activityText());
+          onActivity?.(this.interactions.count(key) ? waitingForAnswer : state.activityText());
         }
       },
       onQuestion: async (question, signal) => {
         if (this.current !== run || !run.executing || run.session !== question.sessionId) return { action: 'cancel' };
-        onActivity?.('等待你回答，直接回复即可；/questions 查看。');
+        onActivity?.(waitingForAnswer);
         try {
           return await this.interactions.ask(key, question, signal ? AbortSignal.any([signal, run.abort.signal]) : run.abort.signal,
             (text, id) => this.ports.question(m, text, id));
         } finally {
           if (this.current === run && !run.abort.signal.aborted) onActivity?.(this.interactions.count(key)
-            ? '等待你回答，直接回复即可；/questions 查看。' : state.activityText());
+            ? waitingForAnswer : state.activityText());
         }
       },
     };
