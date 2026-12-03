@@ -8,21 +8,21 @@ import { DefaultFeishuAppName } from './config.ts';
 
 export function renderQRCode(url: string): string {
   const { modules } = QRCode.create(url, { errorCorrectionLevel: 'L' });
-  const size = modules.size + 8;
-  const dark = (x: number, y: number) => x >= 4 && y >= 4 && x < size - 4 && y < size - 4 && modules.get(y - 4, x - 4);
+  const margin = 4;
+  const size = modules.size + 2 * margin;
+  const isDark = (x: number, y: number) => x >= margin && y >= margin
+    && x < size - margin && y < size - margin && modules.get(y - margin, x - margin);
+  // A dark log viewer supplies the background. Pair two QR rows per text line.
+  const glyphs = [' ', '▄', '▀', '█'];
   const rows: string[] = [];
-  // 整格模块降低日志字体半格错位的影响；每行独立设色，避免日志分行后丢失颜色状态。
-  // 黑格也保留实心字形：查看器剥离 ANSI 时仍有字符图案，不会整张变成空格。
-  const white = '\x1b[30;107m'; const black = '\x1b[30;40m'; const reset = '\x1b[0m';
-  for (let y = 0; y < size; y++) {
-    let row = white; let previousDark = false;
+  for (let y = 0; y < size; y += 2) {
+    let row = '';
     for (let x = 0; x < size; x++) {
-      const isDark = !!dark(x, y);
-      if (isDark !== previousDark) row += isDark ? black : white;
-      row += isDark ? '██' : '  ';
-      previousDark = isDark;
+      const top = isDark(x, y) ? 0 : 2;
+      const bottom = isDark(x, y + 1) ? 0 : 1;
+      row += glyphs[top + bottom];
     }
-    rows.push(row + reset);
+    rows.push(row);
   }
   return rows.join('\n');
 }
@@ -69,7 +69,7 @@ export function createSetupServices(write: (text: string) => void,
         return await (dependencies.register ?? lark.registerApp)({
           source: 'agent-bridge', signal,
           // createOnly 隐藏确认页的“选择已有应用”入口；开启选择已有应用时不传该参数。
-          ...(dependencies.selectExistingApp ? {} : { createOnly: true }),
+          ...(dependencies.selectExistingApp === false ? { createOnly: true } : {}),
           appPreset: { name: dependencies.appName?.trim() || DefaultFeishuAppName, desc: '飞书中的项目开发助手' },
           addons: { preset: false,
             scopes: { tenant: ['im:message:send_as_bot', 'im:message.p2p_msg:readonly', 'im:message.group_at_msg:readonly', 'im:message:readonly', 'im:message.reactions:write_only', 'cardkit:card:write'] },
@@ -85,7 +85,7 @@ export function createSetupServices(write: (text: string) => void,
                 write(`清晰二维码图片：${dependencies.qrCodePath}（绑定结束后删除）。\n`);
               } catch { write('二维码图片未能保存，请使用上方授权链接。\n'); }
             }
-            write(`二维码较宽，请展开日志区域，关闭时间戳和自动换行：\n${renderQRCode(info.url)}\n日志扫码不清晰时请使用上方授权链接或二维码图片。\n`);
+            write(`请关闭日志时间戳和自动换行后扫码。若扫码失败，请打开上方授权链接或使用二维码图片。\n${renderQRCode(info.url)}\n`);
           },
         });
       } catch (error) {

@@ -6,7 +6,7 @@ ENV npm_config_registry=${NPM_REGISTRY} \
     TZ=Asia/Shanghai
 RUN sed -i "s|http://deb.debian.org|${DEBIAN_MIRROR}|g; s|https://deb.debian.org|${DEBIAN_MIRROR}|g" /etc/apt/sources.list.d/debian.sources \
     && apt-get update \
-    && apt-get install -y --no-install-recommends bash ca-certificates curl git openssh-client ripgrep tzdata \
+    && apt-get install -y --no-install-recommends bash ca-certificates curl git openssh-client ripgrep tini tzdata \
     && rm -rf /var/lib/apt/lists/* \
     && npm install -g pnpm@12.14.0 \
     && npm cache clean --force
@@ -32,10 +32,13 @@ COPY --from=build /app/dist ./dist
 COPY --chmod=0644 src/claude-attribution.json /etc/claude-code/managed-settings.d/10-agentbridge-attribution.json
 RUN mkdir -p /data/bridge /data/workspace /data/claude \
     && chown -R node:node /data
-ENV NODE_ENV=production HOME=/home/node CLAUDE_CONFIG_DIR=/data/claude
+ENV NODE_ENV=production HOME=/home/node \
+    WORKSPACE_ROOT=/data/workspace DATABASE_PATH=/data/bridge/agentbridge.db \
+    CLAUDE_CONFIG_DIR=/data/claude
 USER node
 
 RUN node --version && pnpm --version && git --version && ssh -V && rg --version \
     && test -w /data/bridge && test -w /data/workspace && test -w /data/claude
-RUN --network=none WORKSPACE_ROOT=/data/workspace node dist/index.cjs --check
+RUN --network=none node dist/index.cjs --check
+ENTRYPOINT ["/usr/bin/tini", "-s", "--"]
 CMD ["node", "dist/index.cjs"]

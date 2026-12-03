@@ -55,7 +55,7 @@ test('data retention defaults to thirty days and accepts overrides from one day 
 
 test('existing-app selection during first scan is an explicit boolean flag', () => {
   const required = { WORKSPACE_ROOT: '.', ANTHROPIC_BASE_URL: 'https://gateway.example.com' };
-  assert.equal(baseConfigSchema.parse(required).FEISHU_SELECT_EXISTING_APP, false);
+  assert.equal(baseConfigSchema.parse(required).FEISHU_SELECT_EXISTING_APP, true);
   assert.equal(baseConfigSchema.parse({ ...required, FEISHU_SELECT_EXISTING_APP: 'true' }).FEISHU_SELECT_EXISTING_APP, true);
   assert.equal(baseConfigSchema.parse({ ...required, FEISHU_SELECT_EXISTING_APP: 'false' }).FEISHU_SELECT_EXISTING_APP, false);
   for (const value of ['', 'yes', '1', 'TRUE']) {

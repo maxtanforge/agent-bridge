@@ -20,11 +20,7 @@ services:
       # Also accepted in QR mode: overrides the scanning user as the allowed user.
       ALLOWED_USERS: ${ALLOWED_USERS:-}
       ADMIN_USERS: ${ADMIN_USERS:-}
-      # true lets the first-scan confirm page also offer choosing an existing app.
-      FEISHU_SELECT_EXISTING_APP: ${FEISHU_SELECT_EXISTING_APP:-false}
-      # Container path; intentionally independent of local Node's WORKSPACE_ROOT in .env.
-      # To mount a host project here, see docs/deployment.md > 使用宿主机已有项目目录.
-      WORKSPACE_ROOT: /data/workspace
+      FEISHU_SELECT_EXISTING_APP: ${FEISHU_SELECT_EXISTING_APP:-true}
       WORKSPACE_PROJECT: ${WORKSPACE_PROJECT:-.}
       TASK_TIMEOUT_MS: ${TASK_TIMEOUT_MS:-7200000}
       CANCEL_GRACE_MS: ${CANCEL_GRACE_MS:-5000}
@@ -34,9 +30,6 @@ services:
       # Startup cleanup of expired dedup/task/result/history rows.
       DATA_RETENTION_MS: ${DATA_RETENTION_MS:-2592000000}
       CLAUDE_RUNTIME_CONFIG: ${CLAUDE_RUNTIME_CONFIG:-}
-      DATABASE_PATH: /data/bridge/agentbridge.db
-      HOME: /home/node
-      CLAUDE_CONFIG_DIR: /data/claude
       TZ: ${TZ:-Asia/Shanghai}
       npm_config_registry: ${NPM_REGISTRY:-https://registry.npmmirror.com}
       ANTHROPIC_BASE_URL: ${ANTHROPIC_BASE_URL:-}

@@ -62,6 +62,35 @@ test('--check fails when the adapter cannot launch its native CLI', () => {
   assert.equal(existsSync(join(data, 'bridge.db')), false);
 });
 
+test('startup identifies a denied data directory without logging raw errors or registering', () => {
+  const data = mkdtempSync(join(tmpdir(), 'bridge-startup-'));
+  const state = join(data, 'denied-state');
+  const main = new URL('../src/main.ts', import.meta.url).href;
+  const source = `import fs from 'node:fs';
+    import { syncBuiltinESMExports } from 'node:module';
+    const mkdir = fs.mkdirSync;
+    fs.mkdirSync = function (path, ...options) {
+      if (path === ${JSON.stringify(state)}) {
+        throw Object.assign(new Error('fixture-sensitive-fs-error'), {code:'EACCES'});
+      }
+      return mkdir.call(this,path,...options);
+    };
+    syncBuiltinESMExports();
+    await import(${JSON.stringify(main)});`;
+  const run = spawnSync(process.execPath, ['--input-type=module', '-e', source], {
+    env: { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, WORKSPACE_ROOT: data,
+      DATABASE_PATH: join(state, 'bridge.db') },
+    encoding: 'utf8', timeout: 10000,
+  });
+  const output = run.stdout + run.stderr;
+  assert.equal(run.status, 1, run.error?.message ?? output);
+  assert.match(output, /"stage":"state-directory"/);
+  assert.match(output, /"errorCode":"EACCES"/);
+  assert.match(output, /denied-state/);
+  assert.doesNotMatch(output, /fixture-sensitive-fs-error/);
+  assert.equal(existsSync(state), false);
+});
+
 test('invalid model config fails before QR registration starts', () => {
   const data = mkdtempSync(join(tmpdir(), 'bridge-startup-'));
   const run = spawnSync(process.execPath, [fileURLToPath(new URL('../src/main.ts', import.meta.url))], {

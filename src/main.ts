@@ -7,10 +7,10 @@ import { AcpRuntime } from './runtime.ts';
 import { loadRuntimeConfig } from './runtime-config.ts';
 import { Feishu } from './feishu.ts';
 import { Bridge } from './bridge.ts';
-import { accessSync } from 'node:fs';
+import { accessSync, constants, mkdirSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
-import { errorFacts } from './diagnostics.ts';
-import { dirname, join } from 'node:path';
+import { errorFacts, StartupStorageError } from './diagnostics.ts';
+import { dirname, join, resolve } from 'node:path';
 import { resolveFeishu, SetupError } from './bootstrap.ts';
 import { createSetupServices } from './feishu-registration.ts';
 import { version } from './version.ts';
@@ -25,6 +25,24 @@ async function main() {
   const cwd = workspacePath(base.WORKSPACE_ROOT, base.WORKSPACE_PROJECT);
   const runtime = new AcpRuntime(cwd, undefined, loadRuntimeConfig(base.CLAUDE_RUNTIME_CONFIG, cwd));
   accessSync(runtime.entry);
+  const checkOnly = process.argv.includes('--check');
+  const databasePath = base.DATABASE_PATH;
+  const stateDirectory = resolve(dirname(databasePath));
+  if (!checkOnly && databasePath !== ':memory:') {
+    try {
+      mkdirSync(stateDirectory, { recursive: true, mode: 0o700 });
+      accessSync(stateDirectory, constants.W_OK | constants.X_OK);
+    } catch (error) {
+      throw new StartupStorageError('state-directory', stateDirectory, error);
+    }
+    try {
+      accessSync(databasePath, constants.R_OK | constants.W_OK);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
+        throw new StartupStorageError('database', resolve(databasePath), error);
+      }
+    }
+  }
   const startup = new AbortController();
   let cleanup = async () => {};
   let closing = false;
@@ -44,10 +62,9 @@ async function main() {
   };
   for (const signal of ['SIGINT', 'SIGTERM'] as const) process.once(signal, () => { void stop().catch(error => { log.error({ ...errorFacts(error), stage: 'shutdown' }, 'Shutdown failed'); process.exitCode = 1; }); });
   try {
-    const checkOnly = process.argv.includes('--check');
-    const binding = await resolveFeishu(process.env, { path: join(dirname(base.DATABASE_PATH), 'feishu-binding.json'), checkOnly, signal: startup.signal },
+    const binding = await resolveFeishu(process.env, { path: join(stateDirectory, 'feishu-binding.json'), checkOnly, signal: startup.signal },
       createSetupServices(text => process.stdout.write(text), {
-        qrCodePath: join(dirname(base.DATABASE_PATH), 'feishu-qr.svg'), appName: base.FEISHU_APP_NAME,
+        qrCodePath: join(stateDirectory, 'feishu-qr.svg'), appName: base.FEISHU_APP_NAME,
         selectExistingApp: base.FEISHU_SELECT_EXISTING_APP,
       }));
     startup.signal.throwIfAborted();
@@ -63,7 +80,12 @@ async function main() {
       return;
     }
     const c = configSchema.parse({ ...process.env, ...binding });
-    const db = new Store(c.DATABASE_PATH, c.DATA_RETENTION_MS);
+    let db: Store;
+    try {
+      db = new Store(databasePath, c.DATA_RETENTION_MS);
+    } catch (error) {
+      throw new StartupStorageError('database', databasePath === ':memory:' ? databasePath : resolve(databasePath), error);
+    }
     cleanup = async () => { await runtime.stop(); db.close(); };
     const channel = new Feishu(c.FEISHU_APP_ID, c.FEISHU_APP_SECRET, c.FEISHU_BOT_OPEN_ID, log);
     const bridge = new Bridge(db, runtime, channel, {
@@ -87,6 +109,11 @@ async function main() {
   }
 }
 main().catch(error => {
-  log.error({ ...errorFacts(error), stage: 'startup' }, error instanceof SetupError ? error.message : 'Startup failed; verify configuration, workspace and network');
+  if (error instanceof StartupStorageError) {
+    log.error({ ...errorFacts(error.cause), stage: error.stage, path: error.storagePath, uid: process.getuid?.() },
+      'Startup storage is unavailable. Check volume ownership and permissions for the runtime user');
+  } else {
+    log.error({ ...errorFacts(error), stage: 'startup' }, error instanceof SetupError ? error.message : 'Startup failed; verify configuration, workspace and network');
+  }
   process.exitCode = 1;
 });

@@ -14,9 +14,8 @@ services:
       # Also accepted in QR mode: overrides the scanning user as the allowed user.
       ALLOWED_USERS: ${ALLOWED_USERS:-}
       ADMIN_USERS: ${ADMIN_USERS:-}
-      # true lets the first-scan confirm page also offer choosing an existing app.
-      FEISHU_SELECT_EXISTING_APP: ${FEISHU_SELECT_EXISTING_APP:-false}
-      # Container path, not a host directory or a configurable .env value.
+      FEISHU_SELECT_EXISTING_APP: ${FEISHU_SELECT_EXISTING_APP:-true}
+      # Keep paths explicit for published images without defaults.
       WORKSPACE_ROOT: /data/workspace
       WORKSPACE_PROJECT: ${WORKSPACE_PROJECT:-.}
       TASK_TIMEOUT_MS: ${TASK_TIMEOUT_MS:-7200000}
