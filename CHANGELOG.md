@@ -4,6 +4,14 @@ Release Please 根据 Conventional Commits 在发布 PR 中维护此文件，版
 
 首个版本为 `package.json` 中的 `0.1.0`，对应 Git 标签 `v0.1.0` 和镜像标签 `0.1.0`。以下为接入版本管理时的能力记录，正式发布条目由 Release Please 在发布 PR 中生成。
 
+## [0.5.4](https://github.com/maxtanforge/agent-bridge/compare/v0.5.3...v0.5.4) (2026-12-03)
+
+
+### Bug Fixes
+
+* harden standalone Docker startup and Feishu onboarding ([3079fa8](https://github.com/maxtanforge/agent-bridge/commit/3079fa892b777c1fc16db56f9b4d2fe08e693795))
+* harden standalone Docker startup and Feishu onboarding ([8495f2f](https://github.com/maxtanforge/agent-bridge/commit/8495f2f2319bcb89c5d8c91e518fff71d29c18a8))
+
 ## [0.5.3](https://github.com/maxtanforge/agent-bridge/compare/v0.5.2...v0.5.3) (2026-11-30)
 
 
