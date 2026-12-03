@@ -4,6 +4,14 @@ Release Please 根据 Conventional Commits 在发布 PR 中维护此文件，版
 
 首个版本为 `package.json` 中的 `0.1.0`，对应 Git 标签 `v0.1.0` 和镜像标签 `0.1.0`。以下为接入版本管理时的能力记录，正式发布条目由 Release Please 在发布 PR 中生成。
 
+## [0.5.5](https://github.com/maxtanforge/agent-bridge/compare/v0.5.4...v0.5.5) (2026-12-03)
+
+
+### Bug Fixes
+
+* default container storage and workspace to the data volume ([b7c55de](https://github.com/maxtanforge/agent-bridge/commit/b7c55de1ead612a03d498480579dccfa542c1745))
+* default container storage and workspace to the data volume ([e4c5128](https://github.com/maxtanforge/agent-bridge/commit/e4c51285e740a999a464b02858bdf1b162b56c21))
+
 ## [0.5.4](https://github.com/maxtanforge/agent-bridge/compare/v0.5.3...v0.5.4) (2026-12-03)
 
 
