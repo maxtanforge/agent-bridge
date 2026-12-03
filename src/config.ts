@@ -11,8 +11,8 @@ export const configSchema = z.object({
   FEISHU_APP_ID: feishuAppIdSchema, FEISHU_APP_SECRET: z.string().min(1), FEISHU_BOT_OPEN_ID: z.string().min(1),
   // 仅作为首次扫码创建的名称建议；已有绑定不会因配置变化被重命名或重建。
   FEISHU_APP_NAME: z.string().trim().transform(name => name || DefaultFeishuAppName).default(DefaultFeishuAppName),
-  // 首次扫码确认页是否提供“选择已有应用”入口；默认仅创建新应用，避免误改已有机器人。
-  FEISHU_SELECT_EXISTING_APP: z.enum(['true', 'false']).default('false').transform(value => value === 'true'),
+  // 默认允许在飞书确认页选择已有应用。false 时仅允许创建新应用。
+  FEISHU_SELECT_EXISTING_APP: z.enum(['true', 'false']).default('true').transform(value => value === 'true'),
   ANTHROPIC_BASE_URL: z.preprocess(
     value => typeof value === 'string' ? value.trim() || undefined : value,
     z.string().url().regex(/^https?:\/\//, 'Expected an HTTP(S) model gateway URL').optional(),

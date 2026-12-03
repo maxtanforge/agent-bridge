@@ -4,6 +4,7 @@ import { dirname } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { feishuAppIdSchema } from './config.ts';
+import { StartupStorageError } from './diagnostics.ts';
 
 export class SetupError extends Error {
   constructor(message: string) { super(message); this.name = 'SetupError'; }
@@ -23,18 +24,22 @@ export type FeishuConfig = { FEISHU_APP_ID: string; FEISHU_APP_SECRET: string; F
 function readBinding(path: string): Binding | undefined {
   let text: string;
   try { text = readFileSync(path, 'utf8'); }
-  catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return; throw error; }
+  catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return;
+    throw new StartupStorageError('feishu-binding', path, error);
+  }
   try { return bindingSchema.parse(JSON.parse(text)); }
   catch { throw new SetupError('飞书绑定文件损坏或版本不受支持，请恢复该文件；不会自动创建新应用。'); }
 }
 function saveBinding(path: string, binding: Binding) {
-  mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
   const temporary = `${path}.${randomUUID()}.tmp`;
   try {
+    mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
     writeFileSync(temporary, JSON.stringify(binding), { flag: 'wx', mode: 0o600 });
     renameSync(temporary, path);
-  } finally {
-    try { unlinkSync(temporary); } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
+  } catch (error) {
+    try { unlinkSync(temporary); } catch { /* Preserve the original write failure. */ }
+    throw new StartupStorageError('feishu-binding', path, error);
   }
 }
 
@@ -59,9 +64,15 @@ export async function resolveFeishu(env: NodeJS.ProcessEnv,
   if (!binding) {
     if (options.checkOnly) return;
     // Verify the local state directory can be written before creating a remote application.
-    mkdirSync(dirname(options.path), { recursive: true, mode: 0o700 });
-    const probe = `${options.path}.${randomUUID()}.probe`;
-    writeFileSync(probe, '', { flag: 'wx', mode: 0o600 }); unlinkSync(probe);
+    const directory = dirname(options.path);
+    try {
+      mkdirSync(directory, { recursive: true, mode: 0o700 });
+      const probe = `${options.path}.${randomUUID()}.probe`;
+      writeFileSync(probe, '', { flag: 'wx', mode: 0o600 });
+      unlinkSync(probe);
+    } catch (error) {
+      throw new StartupStorageError('state-directory', directory, error);
+    }
     const registered = await services.register(options.signal);
     const parsed = bindingSchema.safeParse({ version: 1, appId: registered.client_id, appSecret: registered.client_secret,
       brand: registered.user_info?.tenant_brand ?? 'feishu', ownerOpenId: registered.user_info?.open_id || undefined });

@@ -29,7 +29,7 @@ pnpm build
 pnpm test
 ```
 
-复制 `.env.example` 为 `.env`，取消 `WORKSPACE_ROOT` 的注释并填写本机已存在的业务项目绝对路径，再填写所需的模型、认证配置，然后运行 `pnpm start`。`WORKSPACE_PROJECT=.` 表示直接使用该项目目录。未手动配置飞书应用时，首次正常启动会在终端显示飞书二维码及备用链接，使用飞书扫码确认创建应用，扫码用户自动加入白名单。`pnpm dev` 使用 Node.js 原生 TypeScript 支持。请勿提交 `.env` 或飞书绑定文件。
+复制 `.env.example` 为 `.env`，取消 `WORKSPACE_ROOT` 的注释并填写本机已存在的业务项目绝对路径，再填写所需的模型、认证配置，然后运行 `pnpm start`。`WORKSPACE_PROJECT=.` 表示直接使用该项目目录。未手动配置飞书应用时，首次正常启动会在终端显示飞书二维码及备用链接，使用飞书扫码创建或选择已有应用，扫码用户自动加入白名单。`pnpm dev` 使用 Node.js 原生 TypeScript 支持。请勿提交 `.env` 或飞书绑定文件。
 
 网关地址、主模型、各档位模型映射和子 Agent 模型按网关支持情况填写，变量与默认值见[配置契约](docs/design.md#配置契约)。别名没有 Bridge 内置映射，自定义网关支持的别名应映射到网关实际支持的模型 ID。管理员列表、数据库路径、超时、时区和镜像源可按需覆盖。
 

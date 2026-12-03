@@ -11,7 +11,7 @@ test('registration requests messaging, reactions and CardKit permissions', async
   const output: string[] = [];
   const service = createSetupServices(text => output.push(text), {
     async register(options) {
-      assert.equal(options.createOnly, true);
+      assert.equal(options.createOnly, undefined);
       assert.equal(options.appPreset?.name, 'AgentBridge');
       assert.equal(options.addons?.preset, false);
       assert.deepEqual(options.addons?.scopes?.tenant, ['im:message:send_as_bot', 'im:message.p2p_msg:readonly', 'im:message.group_at_msg:readonly', 'im:message:readonly', 'im:message.reactions:write_only', 'cardkit:card:write']);
@@ -23,6 +23,7 @@ test('registration requests messaging, reactions and CardKit permissions', async
   await service.register();
   assert.match(output.join(''), /accounts.feishu.cn/);
   assert.match(output.join(''), /[▀▄█]/);
+  assert.doesNotMatch(output.join(''), /\x1b\[/);
   assert.doesNotMatch(output.join(''), /never-log-this/);
 });
 
@@ -87,21 +88,23 @@ test('pre-cancelled registration performs no request and cannot render a late QR
   await assert.rejects(service.register(controller.signal)); assert.equal(calls, 0);
 });
 
-test('log QR uses whole modules, explicit colors and four white modules of quiet zone', () => {
+test('the plain log QR preserves its modules and quiet zone without ANSI codes', () => {
   const url = 'https://accounts.feishu.cn/verify?code=test';
   const { modules } = QRCode.create(url, { errorCorrectionLevel: 'L' });
+  const size = modules.size + 8;
   const qr = renderQRCode(url);
   assert.equal(qr, renderQRCode(url));
-  assert.doesNotMatch(qr, /[▀▄]/);
+  assert.doesNotMatch(qr, /\x1b/);
   const rows = qr.split('\n');
-  assert.equal(rows.length, modules.size + 8);
-  for (const [y, row] of rows.entries()) {
-    assert.ok(row.startsWith('\x1b[30;107m')); assert.ok(row.endsWith('\x1b[0m'));
-    const plain = row.replace(/\x1b\[[0-9;]*m/g, '');
-    assert.equal(plain.length, 2 * (modules.size + 8));
-    for (let x = 0; x < modules.size + 8; x++) {
-      const dark = x >= 4 && y >= 4 && x < modules.size + 4 && y < modules.size + 4 && modules.get(y - 4, x - 4);
-      assert.equal(plain.slice(2 * x, 2 * x + 2), dark ? '██' : '  ');
+  assert.equal(rows.length, Math.ceil(size / 2));
+  for (const [i, row] of rows.entries()) {
+    assert.equal(row.length, size);
+    for (const [x, glyph] of Array.from(row).entries()) {
+      for (const half of [0, 1]) {
+        const y = 2 * i + half;
+        const dark = x >= 4 && y >= 4 && x < size - 4 && y < size - 4 && !!modules.get(y - 4, x - 4);
+        assert.equal(half === 0 ? ' ▄'.includes(glyph) : ' ▀'.includes(glyph), dark);
+      }
     }
   }
 });

@@ -364,6 +364,8 @@ export class AcpRuntime implements Runtime {
     this.signalProcess(child, 'SIGTERM');
     if (await waitUntilGone(this.terminationGraceMs)) return;
     this.signalProcess(child, 'SIGKILL');
-    if (!await waitUntilGone(this.terminationTimeoutMs)) throw new Error('ACP process termination timed out');
+    if (!await waitUntilGone(this.terminationTimeoutMs)) {
+      throw Object.assign(new Error('ACP process termination timed out'), { code: 'ACP_TERMINATION_TIMEOUT' });
+    }
   }
 }

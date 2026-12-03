@@ -50,7 +50,7 @@ docker compose -f compose.image.yaml logs -f
 
 在完整仓库目录中运行 Compose，使用当前检出的源码和 Dockerfile 构建镜像。通过 shell 环境变量或 Compose 自动读取的 `.env` 配置部署参数；不要求存在 `.env` 文件。业务项目代码由容器内的 Agent 管理。`/data` 使用单个 Docker 命名卷 agent-data，代码位于 `/data/workspace`，不需要在宿主机额外准备业务项目目录或设置 `WORKSPACE_HOST_PATH`。默认 `WORKSPACE_PROJECT=.` 使用 `/data/workspace`，可直接启动后让 Agent 创建项目。
 
-先将 `.env.example` 复制为 `.env`，按需填写网关地址、主模型和认证变量。**Docker 部署无需填写 `WORKSPACE_ROOT`：Compose 固定注入容器路径 `/data/workspace`，不会采用 `.env` 中的同名值，也不会自动挂载宿主机路径。** 使用默认工作区时，在仓库根目录运行：
+先将 `.env.example` 复制为 `.env`，按需填写网关地址、主模型和认证变量。**Docker 部署直接使用镜像内的 `/data/workspace`，无需填写 `WORKSPACE_ROOT`。** 宿主机目录可通过单独的挂载覆盖。 使用默认工作区时，在仓库根目录运行：
 
 ```sh
 docker compose up -d --build
@@ -73,9 +73,11 @@ docker compose up -d
 docker compose logs -f
 ```
 
-上述 `docker compose build` 构建 Bridge 服务；随后示例中的 clone 用于初始化 Agent 将要操作的业务项目，两者是不同的代码目录。更新 Bridge 源码后执行 `docker compose up -d --build`，重新构建并启动。业务项目 clone 只在首次初始化时执行。私有仓库需先配置容器可用的认证。日常通过 Agent 或 `docker compose exec -w /data/workspace/my-repo agentbridge bash` 操作代码；使用默认 `.` 时工作目录改为 `/data/workspace`。本地直接运行 Node 时，`WORKSPACE_ROOT` 仍填写本机已存在的绝对路径；Compose 固定使用 `/data/workspace`。
+上述 `docker compose build` 构建 Bridge 服务；随后示例中的 clone 用于初始化 Agent 将要操作的业务项目，两者是不同的代码目录。更新 Bridge 源码后执行 `docker compose up -d --build`，重新构建并启动。业务项目 clone 只在首次初始化时执行。私有仓库需先配置容器可用的认证。日常通过 Agent 或 `docker compose exec -w /data/workspace/my-repo agentbridge bash` 操作代码；使用默认 `.` 时工作目录改为 `/data/workspace`。本地直接运行 Node 时，`WORKSPACE_ROOT` 仍填写本机已存在的绝对路径。Docker 镜像默认使用 `/data/workspace`。
 
 普通重建容器或 `docker compose down` 会保留命名卷；`docker compose down -v` 会删除包括代码在内的持久数据。卷默认跟随 Compose 项目名，部署时保持项目名稳定，避免切换到另一组空卷。备份、迁移和跨主机恢复见[目录、卷与备份](#目录卷与备份)。
+
+直接创建容器时，把已有命名卷以读写模式挂载到 `/data`，按需提供模型网关配置。新版镜像预设 `/data/workspace`、`/data/bridge/agentbridge.db` 和 `/data/claude`，并内置进程回收。使用旧镜像直接部署时，请显式设置 `WORKSPACE_ROOT=/data/workspace` 和 `DATABASE_PATH=/data/bridge/agentbridge.db`，并启用 Docker 的 init 选项。
 
 ## 使用宿主机已有项目目录
 
@@ -119,7 +121,7 @@ docker compose exec agentbridge printenv WORKSPACE_ROOT WORKSPACE_PROJECT
 
 ## 目录、卷与备份
 
-目录职责如下；`.env` 的本地开发路径不会覆盖 Compose 固定的容器路径：
+Docker 镜像的数据目录默认以下列方式分工。Compose 使用同一组容器路径。
 
 | 路径 | 用途 |
 |---|---|
@@ -131,7 +133,7 @@ docker compose exec agentbridge printenv WORKSPACE_ROOT WORKSPACE_PROJECT
 | `/data/claude` | CLAUDE_CONFIG_DIR，agent-data 卷内保存 Claude 配置和历史；不当作项目 cwd |
 | `/data/bridge` | agent-data 卷内保存 SQLite 和飞书扫码绑定文件 |
 
-项目、SQLite 和 Claude 会话目录共享一个 agent-data 持久卷，分别位于 `/data/workspace`、`/data/bridge` 和 `/data/claude`；HOME 下其他文件（如 `.ssh`、`.gitconfig` 和包管理器缓存）目前不持久化。容器不加载宿主机 Claude 配置。已有卷的权限不会被 Dockerfile 重新修正，修改用户或替换卷后需单独核对目录权限。
+项目、SQLite 和 Claude 会话目录共享一个 agent-data 持久卷，分别位于 `/data/workspace`、`/data/bridge` 和 `/data/claude`；HOME 下其他文件（如 `.ssh`、`.gitconfig` 和包管理器缓存）目前不持久化。容器不加载宿主机 Claude 配置。重用已有卷时，Docker 继续使用卷内文件的属主和权限。启动时若无法访问状态目录、绑定文件或 SQLite，日志会提供失败阶段、容器内路径和运行用户 UID。
 
 备份时保存整个 agent-data 卷；Git 推送不包含未提交文件。迁移部署位置时，先确认旧卷名称；若原卷为 `<旧项目名>_agent-data`，所有 Compose 命令均使用 `docker compose -p <旧项目名> ...`，复用原卷。仓库复制不会迁移 Docker 卷，换宿主机时需另行备份、恢复。
 
