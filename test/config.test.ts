@@ -1,6 +1,28 @@
 import { test } from 'node:test';
+import { join } from 'node:path';
 import assert from 'node:assert/strict';
 import { baseConfigSchema, configSchema } from '../src/config.ts';
+test('image paths default inside the data volume for unset and blank settings', () => {
+  const data = '/data';
+  const binding = { FEISHU_APP_ID: 'cli_0123456789abcdef', FEISHU_APP_SECRET: 's', FEISHU_BOT_OPEN_ID: 'b', ALLOWED_USERS: 'u' };
+  for (const value of [undefined, '', '   ']) {
+    const input = { AGENTBRIDGE_DATA_DIR: data, WORKSPACE_ROOT: value, WORKSPACE_PROJECT: value, DATABASE_PATH: value, ...binding };
+    for (const schema of [baseConfigSchema, configSchema]) {
+      const config = schema.parse(input);
+      assert.equal(config.WORKSPACE_ROOT, join(data, 'workspace'));
+      assert.equal(config.WORKSPACE_PROJECT, '.');
+      assert.equal(config.DATABASE_PATH, join(data, 'bridge', 'agentbridge.db'));
+    }
+  }
+  const custom = { WORKSPACE_ROOT: '/custom', WORKSPACE_PROJECT: 'my-project', DATABASE_PATH: '/custom/state.db' };
+  const configured = baseConfigSchema.parse({ AGENTBRIDGE_DATA_DIR: data, ...custom });
+  assert.equal(configured.WORKSPACE_ROOT, custom.WORKSPACE_ROOT);
+  assert.equal(configured.WORKSPACE_PROJECT, custom.WORKSPACE_PROJECT);
+  assert.equal(configured.DATABASE_PATH, custom.DATABASE_PATH);
+  assert.equal(baseConfigSchema.safeParse({}).success, false);
+  assert.equal(baseConfigSchema.parse({ WORKSPACE_ROOT: '.' }).DATABASE_PATH, 'data/agentbridge.db');
+});
+
 test('application name is optional, trims whitespace and keeps the default for blank values', () => {
   const valid = { WORKSPACE_ROOT: '.', ANTHROPIC_BASE_URL: 'https://gateway.example.com' };
   for (const name of [undefined, '', '   ']) {

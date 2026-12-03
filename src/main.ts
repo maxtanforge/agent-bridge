@@ -22,10 +22,18 @@ async function main() {
   const parsed = baseConfigSchema.safeParse(process.env);
   if (!parsed.success) { log.error({ fields: parsed.error.issues.map(i => i.path.join('.')) }, 'Invalid configuration'); process.exitCode = 1; return; }
   const base = parsed.data;
+  const checkOnly = process.argv.includes('--check');
+  const dataVolume = process.env.AGENTBRIDGE_DATA_DIR;
+  if (!checkOnly && dataVolume && base.WORKSPACE_ROOT === join(dataVolume, 'workspace')) {
+    try {
+      mkdirSync(base.WORKSPACE_ROOT, { recursive: true, mode: 0o700 });
+    } catch (error) {
+      throw new StartupStorageError('workspace-directory', base.WORKSPACE_ROOT, error);
+    }
+  }
   const cwd = workspacePath(base.WORKSPACE_ROOT, base.WORKSPACE_PROJECT);
   const runtime = new AcpRuntime(cwd, undefined, loadRuntimeConfig(base.CLAUDE_RUNTIME_CONFIG, cwd));
   accessSync(runtime.entry);
-  const checkOnly = process.argv.includes('--check');
   const databasePath = base.DATABASE_PATH;
   const stateDirectory = resolve(dirname(databasePath));
   if (!checkOnly && databasePath !== ':memory:') {

@@ -30,7 +30,6 @@ flowchart LR
 
 ```dotenv
 AGENTBRIDGE_IMAGE=ghcr.io/maxtanforge/agent-bridge:0.4.0
-WORKSPACE_PROJECT=.
 ```
 
 示例使用已发布的 `0.4.0`。部署其他版本时，以仓库 Releases 和 Packages 中发布成功的版本为准。镜像使用完整版本号，Compose 要求显式设置 `AGENTBRIDGE_IMAGE`。当前构建平台为 `linux/amd64`。发布镜像经过 Cosign 无密钥签名和验签。部署前可按[镜像签名与验证](releases.md#镜像签名与验证)核对身份、版本和 digest。
@@ -77,7 +76,7 @@ docker compose logs -f
 
 普通重建容器或 `docker compose down` 会保留命名卷；`docker compose down -v` 会删除包括代码在内的持久数据。卷默认跟随 Compose 项目名，部署时保持项目名稳定，避免切换到另一组空卷。备份、迁移和跨主机恢复见[目录、卷与备份](#目录卷与备份)。
 
-直接创建容器时，把已有命名卷以读写模式挂载到 `/data`，按需提供模型网关配置。新版镜像预设 `/data/workspace`、`/data/bridge/agentbridge.db` 和 `/data/claude`，并内置进程回收。使用旧镜像直接部署时，请显式设置 `WORKSPACE_ROOT=/data/workspace` 和 `DATABASE_PATH=/data/bridge/agentbridge.db`，并启用 Docker 的 init 选项。
+直接创建容器时，把命名卷以读写模式挂载到 `/data`，按需提供模型配置。工作区和数据库路径均可省略。默认项目就是工作区根目录，只有要选择已有子项目时才填写 `WORKSPACE_PROJECT`。新版镜像预设 `/data/workspace`、`/data/bridge/agentbridge.db` 和 `/data/claude`，并内置进程回收。若旧容器日志报告 `/app/data` 权限不足，请检查部署配置里是否保留了相对数据库路径。已有数据应先确认实际存放位置。要使用 `/data` 卷中的数据库，在容器配置中将 `DATABASE_PATH` 指向 `/data/bridge/agentbridge.db`，保留原卷并重建容器。使用旧镜像直接部署时，请显式设置 `WORKSPACE_ROOT=/data/workspace` 和 `DATABASE_PATH=/data/bridge/agentbridge.db`，并启用 Docker 的 init 选项。
 
 ## 使用宿主机已有项目目录
 
