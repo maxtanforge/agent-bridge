@@ -4,7 +4,7 @@ import { DeliveryError } from './delivery-error.ts';
 export type DiagnosticLogger = Pick<Logger, 'info' | 'warn' | 'error'>;
 
 export class StartupStorageError extends Error {
-  readonly stage: 'state-directory' | 'feishu-binding' | 'database';
+  readonly stage: 'workspace-directory' | 'state-directory' | 'feishu-binding' | 'database';
   readonly storagePath: string;
 
   constructor(stage: StartupStorageError['stage'], storagePath: string, cause: unknown) {

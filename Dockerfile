@@ -32,13 +32,13 @@ COPY --from=build /app/dist ./dist
 COPY --chmod=0644 src/claude-attribution.json /etc/claude-code/managed-settings.d/10-agentbridge-attribution.json
 RUN mkdir -p /data/bridge /data/workspace /data/claude \
     && chown -R node:node /data
-ENV NODE_ENV=production HOME=/home/node \
+ENV NODE_ENV=production HOME=/home/node AGENTBRIDGE_DATA_DIR=/data \
     WORKSPACE_ROOT=/data/workspace DATABASE_PATH=/data/bridge/agentbridge.db \
     CLAUDE_CONFIG_DIR=/data/claude
 USER node
 
 RUN node --version && pnpm --version && git --version && ssh -V && rg --version \
     && test -w /data/bridge && test -w /data/workspace && test -w /data/claude
-RUN --network=none node dist/index.cjs --check
+RUN --network=none WORKSPACE_ROOT= WORKSPACE_PROJECT= DATABASE_PATH= node dist/index.cjs --check
 ENTRYPOINT ["/usr/bin/tini", "-s", "--"]
 CMD ["node", "dist/index.cjs"]

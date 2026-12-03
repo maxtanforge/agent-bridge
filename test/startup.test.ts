@@ -112,11 +112,13 @@ test('terminal connection failure after readiness shuts down the application wit
     };
     await import(${JSON.stringify(main)});`;
   const run = spawnSync(process.execPath, ['--input-type=module', '-e', source], {
-    env: { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, WORKSPACE_ROOT: data,
-      DATABASE_PATH: join(data, 'bridge.db'), ANTHROPIC_BASE_URL: 'https://gateway.example.invalid',
+    env: { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, AGENTBRIDGE_DATA_DIR: data,
+      WORKSPACE_ROOT: '', WORKSPACE_PROJECT: '', DATABASE_PATH: '', ANTHROPIC_BASE_URL: 'https://gateway.example.invalid',
       FEISHU_APP_ID: 'cli_0123456789abcdef', FEISHU_APP_SECRET: 'fixture', FEISHU_BOT_OPEN_ID: 'bot', ALLOWED_USERS: 'u' },
     encoding: 'utf8', timeout: 10000,
   });
   assert.equal(run.status, 1, run.error?.message ?? run.stderr + run.stdout);
   assert.match(run.stdout, /AgentBridge started/); assert.match(run.stdout, /AgentBridge stopped/);
+  assert.equal(existsSync(join(data, 'workspace')), true);
+  assert.equal(existsSync(join(data, 'bridge', 'agentbridge.db')), true);
 });
