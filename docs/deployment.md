@@ -127,7 +127,7 @@ Docker 镜像的数据目录默认以下列方式分工。Compose 使用同一�
 | `/app` | Bridge 程序启动目录 |
 | `/data` | 唯一的 agent-data 持久卷挂载点 |
 | `/data/workspace` | agent-data 卷内的代码目录，保存 Git 元数据及项目依赖 |
-| `/data/workspace/<WORKSPACE_PROJECT>` | Claude ACP 进程 cwd 和 ACP new/load 的 cwd；项目代码、CLAUDE.md 及项目 `.claude` 配置位于这里 |
+| `/data/workspace/<WORKSPACE_PROJECT>` | Claude ACP 进程 cwd 和 ACP 新建/恢复会话的 cwd；项目代码、CLAUDE.md 及项目 `.claude` 配置位于这里 |
 | `/home/node` | 容器内 HOME，用户为 node（UID 1000） |
 | `/data/claude` | CLAUDE_CONFIG_DIR，agent-data 卷内保存 Claude 配置和历史；不当作项目 cwd |
 | `/data/bridge` | agent-data 卷内保存 SQLite 和飞书扫码绑定文件 |

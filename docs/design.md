@@ -64,7 +64,7 @@ sequenceDiagram
       B->>B: 入队并回执编号
       Note over B: 当前任务结束并保存结果后，队首进入执行
     end
-    R->>A: new / load + set_mode + prompt
+    R->>A: new / resume|load + set_mode + prompt
     A-->>R: 文本、工具、计划、提问事件
     R-->>B: 事件回调
     B->>DB: 保存终态与结果
@@ -198,12 +198,12 @@ flowchart TD
 4. 每项任务建立运行时并 initialize；同一任务内的连续 prompt 使用同一连接。协议版本保持 ACP v1，跨任务通过持久化 session ID 恢复上下文。
 5. 有会话映射时优先协商 session/resume，其次 loadSession；不能恢复则抛出 SessionRestoreError，保留映射及本条未执行文字，不调用 session/new 静默替换上下文。
 6. 建立权限模式后保存会话 ID，再发送 prompt。当前任务的补充缓冲最多 20 条，按顺序处理；已确认未注入的 promptRequired 输入及原生命令在同一会话进入后续 prompt，继续占有当前工作区锁且不重置总时限。未知投递结果不重发。
-7. 收到 end_turn 后，如果本轮有已跟踪的 Claude 后台任务，继续消费事件直到后台终态和会话空闲。成功标记 completed；取消响应标记 cancelled，后台任务失败或停止、达到执行或输出限制、模型拒绝、未知结束原因及执行异常标记 failed。非正常结束保留部分输出并附原因，供 /result 取回。所有终态均等待运行进程清理。清理失败时停止接受新消息，并保留运行进程句柄以便再次清理。
+7. 收到 end_turn 后，如果本轮有已跟踪的 Claude 后台任务，继续消费事件直到后台终态和会话空闲；后台工作在空闲后静默结束时，5 秒宽限内没有后续汇总即按已收到的终态收敛。成功标记 completed；取消响应标记 cancelled，后台任务失败或停止、达到执行或输出限制、模型拒绝、未知结束原因及执行异常标记 failed。非正常结束保留部分输出并附原因，供 /result 取回。所有终态均等待运行进程清理。清理失败时停止接受新消息，并保留运行进程句柄以便再次清理。
 8. 执行结束后，先清理 Adapter；随后在同一事务中保存终态与最终文本，刷新会话时间并释放工作区。同步将队首 queued 改为 running 并设置 active，保持 FIFO。入队回执与执行并行，最终回复等待本任务的回执及在途进度消息。不同任务的飞书回复可并行投递。队列启动落库或进程清理失败时停止调度并中断剩余队列。Bridge 通知入口停止服务并以非零状态退出，由部署环境重启实例。
 
 所有任务结束时先关闭 Adapter 再交接工作区。运行时订阅 Claude 后台任务及空闲事件，等待本轮后台工作和后续汇总结束后再清理。跨任务使用独立进程，隔离迟到事件并约束执行时限。若协商支持 session/close，先有界请求关闭再终止进程；未纳入 Claude 跟踪的进程可能随之终止。全局闲置满 SESSION_IDLE_TIMEOUT_MS 的清理保留为兜底，新任务等待已开始的闲置清理完成。stdout 用于 ACP，stderr 消费但不写业务日志。普通启动协议请求上限三十秒。
 
-会话映射保存 last_used_at，但不再按闲置时长删除；四小时仅为空闲资源清理兜底。/new 显式删除映射，/resume 选择本人历史，旧版无活动时间映射仍需显式恢复。查询和回执不刷新资源闲置计时。管理命令在任务接纳前处理，队列满仍可使用；本人有未完成任务时不能 /new。
+会话映射保存 last_used_at；闲置不删除，过期绑定随 DATA_RETENTION_MS 在启动清理时删除，四小时仅为空闲资源清理兜底。/new 显式删除映射，/resume 选择本人历史，旧版无活动时间映射仍需显式恢复。查询和回执不刷新资源闲置计时。管理命令在任务接纳前处理，队列满仍可使用；本人有未完成任务时不能 /new。
 
 TASK_TIMEOUT_MS 默认两小时、最大二十四小时，覆盖初始化、本轮后台任务、后续汇总及补充引起的后续 prompt。正文、补充和用户回答均不延长时限；没有独立的文字静默取消计时器。独立任务 FIFO 排队时间不计入执行时限。队列和补充均不跨服务重启自动重放。
 
@@ -211,7 +211,7 @@ TASK_TIMEOUT_MS 默认两小时、最大二十四小时，覆盖初始化、本�
 
 ## 持久化与恢复
 
-SQLite 开启 WAL，busy_timeout 为 5 秒。使用 CREATE TABLE IF NOT EXISTS 初始化，并用 PRAGMA user_version 记录迁移。旧数据库缺少 last_used_at 时新增该列。旧行保留 NULL，普通任务会创建新会话。
+SQLite 开启 WAL，busy_timeout 为 5 秒。使用 CREATE TABLE IF NOT EXISTS 初始化，并用 PRAGMA user_version 记录迁移。旧数据库缺少 last_used_at 时新增该列。旧行不再隐式恢复，普通任务会创建新会话。
 
 | 表 | 保存内容与语义 |
 |---|---|
@@ -226,9 +226,9 @@ tasks 使用 queued/running/completed/failed/cancelled/interrupted。启动在�
 
 /result 按会话键和结果写入顺序查询最近已保存结果，可能是当前运行任务之前的结果；取消较晚提交的排队任务不会遮住随后完成的当前任务答案。带任务编号时按同一会话键精确查找；failed 按写入顺序查找投递失败的结果。每次完整结果投递结束后 attempts 加一，含用户重取。任一次投递成功即保留 sent 状态。回复正文与任务终态同事务保存（会话恢复附注仅用于本次任务投递）；若数据库不可写，则记录错误并尽力发送，不能保证结果持久化。
 
-SQLite 不保存完整模型历史；Adapter 历史目录需另行持久化。启动标记中断后按 DATA_RETENTION_MS（默认三十天）清理 messages、tasks、results 和 session_history；tasks/results 按最后状态变更计时，保留任务的去重键一并保留。清理不删除 session_preferences 或当前会话映射；/new 显式解除映射。去重键清理后再次送达的旧事件可能重新接纳。
+SQLite 不保存完整模型历史；Adapter 历史目录需另行持久化。启动标记中断后按 DATA_RETENTION_MS（默认三十天）清理 messages、tasks、results、session_history 和 sessions 中的过期绑定（无时间戳绑定一并删除）；tasks/results 按最后状态变更计时，保留任务的去重键一并保留。清理仅保留 session_preferences；未过期的当前会话映射由 /new 显式解除。去重键清理后再次送达的旧事件可能重新接纳。
 
-仍有映射的无时间戳旧会话会在升级时迁移到 session_history，历史保留期从迁移时间起算。这些会话需通过 /resume 显式选择，过期后从历史中清理。
+无时间戳旧会话在升级时迁移到 session_history（历史保留期从迁移时间起算）并解除旧映射；这些会话需通过 /resume 显式选择，过期后从历史中清理。
 
 ## 权限约束
 
@@ -331,10 +331,11 @@ Agent 子进程仅获得运行所需的系统路径、临时目录、HOME/USERPR
 | 注册参数、二维码、HTTP 取消与脱敏 | [feishu-registration.test.ts](../test/feishu-registration.test.ts) |
 | 无网关、无绑定时 --check，网关格式错误时不注册，运行期终止错误触发非零退出 | [startup.test.ts](../test/startup.test.ts)，替换网络入口验证主流程，不连接真实 WS |
 | WS 就绪等待、终止失败、超时、停机及无效 App ID | [feishu-lifecycle.test.ts](../test/feishu-lifecycle.test.ts)，SDK HTTP 和生命周期回调使用替身，不连接真实飞书 |
-| 路径、事务、持久化 | [core.test.ts](../test/core.test.ts) |
+| 路径、事务、持久化与保留期清理 | [core.test.ts](../test/core.test.ts)、[retention.test.ts](../test/retention.test.ts) |
 | 鉴权、互斥、取消、结果重试与取回 | [bridge.test.ts](../test/bridge.test.ts) |
 | FIFO 队列、自动回复时机、4 小时闲置回收 | [queue.test.ts](../test/queue.test.ts)、[background-reply.test.ts](../test/background-reply.test.ts)、[session-idle.test.ts](../test/session-idle.test.ts) |
 | ACP 活动与等待回答反馈、5 秒兜底、迟到事件、Typing 清理和落盘失败保护 | [acp-feedback.test.ts](../test/acp-feedback.test.ts)、[task-feedback.test.ts](../test/task-feedback.test.ts) |
+| 后台任务终态收敛、空闲宽限与补充缓冲 | [claude-background.test.ts](../test/claude-background.test.ts)、[conversation-inputs.test.ts](../test/conversation-inputs.test.ts) |
 | 原生命令、事件投影、交互问题和配置 | [native-commands.test.ts](../test/native-commands.test.ts)、[agent-state.test.ts](../test/agent-state.test.ts)、[interactions.test.ts](../test/interactions.test.ts)、[runtime-config.test.ts](../test/runtime-config.test.ts) |
 | 原生能力协商、模式、署名设置及附件输入 | [runtime-capabilities.test.ts](../test/runtime-capabilities.test.ts)、[attachments.test.ts](../test/attachments.test.ts) |
 | 结束原因、部分输出和失败清理后继续队列 | [stop-reason.test.ts](../test/stop-reason.test.ts) |
