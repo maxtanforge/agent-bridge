@@ -159,7 +159,7 @@ export class FeishuReplies {
       : undefined;
     const preview = candidate?.startsWith(state.preview ?? '') ? candidate : state.preview;
     const activity = final ? '' : reply.backgroundActivity ?? '';
-    const content = final ? chunks[0] : preview ?? (activity ? undefined : reply.activity || reply.note);
+    const content = final ? chunks[0] : preview ?? (activity ? '' : reply.activity || reply.note);
     if (!content && !activity && !state.activity) return;
     if (!state.fallback && !state.card) {
       try { state.card = await this.transport.create(signal); }
@@ -178,7 +178,8 @@ export class FeishuReplies {
     }
     if (!state.fallback && !state.closed && state.card) {
       try {
-        if (content && state.accepted !== content) {
+        // An empty content with background activity actively clears a stale tool status.
+        if (content !== undefined && state.accepted !== content) {
           const sequence = ++state.sequence;
           await this.transport.update(state.card, markdown(content), sequence, id(state.card, 'update', sequence), signal);
           state.accepted = content;

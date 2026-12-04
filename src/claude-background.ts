@@ -40,7 +40,8 @@ export class ClaudeBackground {
     }
     if (event.subtype === 'session_state_changed') {
       if (event.state === 'idle') {
-        this.earlyIdle = this.runningKind ?? (this.idle && this.earlyIdle === 'shell' ? 'shell' : undefined);
+        // Duplicate idles must not clear a pending early idle; only a live kind replaces it.
+        this.earlyIdle = this.runningKind ?? (this.idle ? this.earlyIdle : undefined);
         this.idle = true;
       } else if (event.state === 'running' || event.state === 'requires_action') {
         this.idle = false;
@@ -182,8 +183,10 @@ export class ClaudeBackground {
         let timer: ReturnType<typeof setTimeout> | undefined;
         const graceElapsed = await new Promise<boolean>(resolve => {
           this.wake = () => resolve(false);
-          // A shell can exit while Claude stays idle. An autonomous result can also trail idle.
-          if (emptyAndIdle && (this.earlyIdle === 'shell' || pendingFollowup)) {
+          // Any background task can exit while Claude stays idle and emit no
+          // further SDK event (subagents included). An autonomous result can
+          // also trail idle; pendingFollowup already timers that turn.
+          if (emptyAndIdle && (this.earlyIdle || pendingFollowup)) {
             timer = setTimeout(() => resolve(true), TaskLimits.BackgroundFollowupGraceMs);
           }
         });

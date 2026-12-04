@@ -8,6 +8,38 @@ function event(run: ClaudeBackground, subtype: string, fields: Record<string, un
   run.apply({ type: 'system', subtype, ...fields });
 }
 
+test('an idle session with a silent background subagent settles after the grace window', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const run = new ClaudeBackground();
+  const controller = new AbortController();
+  try {
+    event(run, 'task_started', { task_id: 'review', task_type: 'local_agent', is_backgrounded: true });
+    event(run, 'session_state_changed', { state: 'idle' });
+    const settled = run.drain(controller.signal);
+    event(run, 'task_notification', { task_id: 'review', status: 'completed' });
+    await nextTurn();
+    t.mock.timers.tick(TaskLimits.BackgroundFollowupGraceMs);
+    assert.equal(await Promise.race([settled.then(() => 'done'), nextTurn('pending')]), 'done');
+  } finally { controller.abort(); }
+});
+
+test('a duplicate idle keeps the subagent grace timer running', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const run = new ClaudeBackground();
+  const controller = new AbortController();
+  try {
+    event(run, 'task_started', { task_id: 'review', task_type: 'local_agent', is_backgrounded: true });
+    event(run, 'session_state_changed', { state: 'idle' });
+    const settled = run.drain(controller.signal);
+    event(run, 'task_notification', { task_id: 'review', status: 'completed' });
+    event(run, 'session_state_changed', { state: 'idle' });
+    await nextTurn();
+    assert.equal(await Promise.race([settled.then(() => 'done'), nextTurn('pending')]), 'pending');
+    t.mock.timers.tick(TaskLimits.BackgroundFollowupGraceMs);
+    assert.equal(await Promise.race([settled.then(() => 'done'), nextTurn('pending')]), 'done');
+  } finally { controller.abort(); }
+});
+
 test('an idle shell session settles after the command exits without a follow-up', async t => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const run = new ClaudeBackground();

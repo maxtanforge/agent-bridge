@@ -49,6 +49,14 @@ test('background activity changes on a separate card element while the answer on
   assert.ok(JSON.parse(streamCard()).body.elements.some((element: { element_id: string }) => element.element_id === 'activity'));
 });
 
+test('background activity clears a body that only holds finished tool status', async () => {
+  const { calls, replies } = fixture();
+  await replies.task(message, { id: 't', state: 'running', text: '', activity: '正在执行工具（1 项）：Bash' });
+  await replies.task(message, { id: 't', state: 'running', text: '', activity: '后台等待', backgroundActivity: '后台还有 1 项正在运行' });
+  assert.deepEqual(calls.filter(c => c.op === 'update').map(c => c.text), ['正在执行工具（1 项）：Bash', '']);
+  assert.deepEqual(calls.filter(c => c.op === 'activity').map(c => c.text), ['后台还有 1 项正在运行']);
+});
+
 test('a failed progress activity patch keeps accepted answer text on the card', async () => {
   for (const finalText of ['answer', 'answer with summary']) {
     const { calls, replies, transport } = fixture();

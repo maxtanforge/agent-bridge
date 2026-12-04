@@ -216,7 +216,7 @@ SQLite 开启 WAL，busy_timeout 为 5 秒。使用 CREATE TABLE IF NOT EXISTS �
 | 表 | 保存内容与语义 |
 |---|---|
 | messages | 去重键和接收时间；不保存消息正文 |
-| sessions | 会话键到 ACP session ID 的映射及 last_used_at 活动时间；闲置不删除绑定 |
+| sessions | 会话键到 ACP session ID 的映射及 last_used_at 活动时间；闲置不删除绑定，启动清理随保留期删除过期与无时间戳绑定 |
 | session_history | Bridge 创建或恢复过的会话 ID、所属会话键和最近使用时间；只在所属用户/聊天/话题内列出 |
 | session_preferences | 会话键对应的 model、effort、mode 偏好，运行时验证支持后生效 |
 | tasks | 任务 ID、会话键、消息去重键、状态和时间；新建进入 running 或 queued |
@@ -284,7 +284,7 @@ CardKit 创建或正文更新失败，或卡片引用发送被 API 明确永久�
 | WORKSPACE_ROOT | 本地 Node 必填，取消 .env.example 中的注释并设置已存在的绝对目录；相对路径由 Bridge 进程 cwd 解析。Docker 镜像默认 /data/workspace |
 | WORKSPACE_PROJECT | 默认 .，解析后的目录必须存在且位于 WORKSPACE_ROOT 内；Compose 从部署环境读取，用于选择 /data/workspace 内的项目 |
 | DATABASE_PATH | 本地默认 data/agentbridge.db，Docker 镜像默认 /data/bridge/agentbridge.db |
-| DATA_RETENTION_MS | 默认 2592000000（30 天）；范围 86400000–31536000000；启动时清理更早的去重、任务、结果与会话历史行；Compose 显式映射 |
+| DATA_RETENTION_MS | 默认 2592000000（30 天）；范围 86400000–31536000000；启动时清理更早的去重、任务、结果、会话历史与会话绑定行；Compose 显式映射 |
 | TASK_TIMEOUT_MS | 默认 7,200,000（2 小时）；范围 1,000–86,400,000；Compose 显式映射，可通过部署环境覆盖 |
 | TASK_REPLY_MODE | 默认 stream：短暂 Typing、ACP 活动与正文流式卡片；auto 兼容短任务直接返回、长任务通知一次；background 始终先回执 |
 | TASK_BACKGROUND_NOTICE_MS | stream 可见反馈兜底和终态提醒阈值 / auto 通知延迟，默认 5000；可设 10000，范围 1000–60000；从实际执行开始计时，Compose 显式映射 |

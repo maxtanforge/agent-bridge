@@ -48,6 +48,9 @@ export class Store {
       // 任务按最后状态变更计时，保留的任务仍需要它的去重键。
       this.db.prepare('DELETE FROM messages WHERE at<=? AND id NOT IN (SELECT message FROM tasks WHERE message IS NOT NULL)').run(expired);
       this.db.prepare('DELETE FROM session_history WHERE at<=?').run(expired);
+      // 绑定随保留期过期：Claude 侧转录默认同样按 30 天清理，过期绑定只会
+      // 造成必然失败的恢复。历史行先行删除，显式 /resume 仍以历史为准。
+      this.db.prepare('DELETE FROM sessions WHERE last_used_at IS NULL OR last_used_at<=?').run(expired);
       this.db.exec('COMMIT');
     } catch (error) { this.db.exec('ROLLBACK'); throw error; }
   }
@@ -122,7 +125,7 @@ export class Store {
   taskStatus(id: string): TaskState | undefined {
     return (this.db.prepare('SELECT status FROM tasks WHERE id=?').get(id) as { status: TaskState } | undefined)?.status;
   }
-  /** 闲置回收运行资源，不删除上下文绑定；旧版无时间戳映射仍需显式恢复。 */
+  /** 闲置回收运行资源，不删除上下文绑定；绑定仅随启动保留期清理，旧版无时间戳映射仍需显式恢复。 */
   session(id: string): string | undefined {
     const row = this.db.prepare('SELECT acp,last_used_at FROM sessions WHERE id=?').get(id) as { acp: string; last_used_at: number | null } | undefined;
     if (!row) return;

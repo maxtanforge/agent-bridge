@@ -162,6 +162,26 @@ test('startup repairs pruned legacy history once and lets it expire normally', t
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
+test('startup retention removes expired session bindings but keeps recent ones', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'bridge-retention-'));
+  const path = join(dir, 'bridge.db');
+  try {
+    let db = new Store(path);
+    db.saveSession('recent-owner', 'acp-recent');
+    db.db.prepare('INSERT INTO sessions VALUES (?,?,?)').run('stale-owner', 'acp-stale', Date.now() - 31 * day);
+    db.db.prepare('INSERT INTO sessions VALUES (?,?,?)').run('legacy-owner', 'acp-legacy', null);
+    db.close();
+
+    db = new Store(path, 30 * day);
+    try {
+      assert.equal(db.session('stale-owner'), undefined, 'a binding older than retention cannot point at a live transcript');
+      assert.equal(db.db.prepare('SELECT COUNT(*) AS n FROM sessions WHERE id=?').get('stale-owner')!.n, 0);
+      assert.equal(db.session('legacy-owner'), undefined, 'timestamp-less bindings stay non-resumable');
+      assert.equal(db.session('recent-owner'), 'acp-recent');
+    } finally { db.close(); }
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
 test('retention also removes result rows whose task row is already gone', () => {
   const dir = mkdtempSync(join(tmpdir(), 'bridge-retention-'));
   const path = join(dir, 'bridge.db');
