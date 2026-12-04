@@ -9,7 +9,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 test('--version prints the package version without configuration or registration', () => {
   const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
   const run = spawnSync(process.execPath, [fileURLToPath(new URL('../src/main.ts', import.meta.url)), '--version'], {
-    env: { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot }, encoding: 'utf8', timeout: 10000,
+    env: { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot }, encoding: 'utf8', timeout: 30000,
   });
   assert.equal(run.status, 0, run.stderr + run.stdout);
   assert.equal(run.stdout.trim(), pkg.version);
@@ -20,8 +20,8 @@ test('fresh --check works without a gateway and writes no credentials', () => {
   const run = spawnSync(process.execPath, [fileURLToPath(new URL('../src/main.ts', import.meta.url)), '--check'], {
     env: { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, WORKSPACE_ROOT: data,
       DATABASE_PATH: join(data, 'bridge.db') },
-    // Leave room for startup and cleanup around the CLI probe's own 10-second timeout.
-    encoding: 'utf8', timeout: 20000,
+    // Leave room for startup and cleanup around the CLI probe's own 30-second budget.
+    encoding: 'utf8', timeout: 45000,
   });
   assert.equal(run.status, 0, run.error?.message ?? run.stderr + run.stdout);
   assert.match(run.stdout, /Feishu binding required/);
@@ -52,7 +52,7 @@ test('--check fails when the adapter cannot launch its native CLI', () => {
   const run = spawnSync(process.execPath, ['--input-type=module', '-e', source, '--', '--check'], {
     env: { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, WORKSPACE_ROOT: data,
       DATABASE_PATH: join(data, 'bridge.db') },
-    encoding: 'utf8', timeout: 20000,
+    encoding: 'utf8', timeout: 45000,
   });
   const output = run.stdout + run.stderr;
   assert.equal(run.status, 1, run.error?.message ?? output);
@@ -115,7 +115,7 @@ test('terminal connection failure after readiness shuts down the application wit
     env: { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, AGENTBRIDGE_DATA_DIR: data,
       WORKSPACE_ROOT: '', WORKSPACE_PROJECT: '', DATABASE_PATH: '', ANTHROPIC_BASE_URL: 'https://gateway.example.invalid',
       FEISHU_APP_ID: 'cli_0123456789abcdef', FEISHU_APP_SECRET: 'fixture', FEISHU_BOT_OPEN_ID: 'bot', ALLOWED_USERS: 'u' },
-    encoding: 'utf8', timeout: 10000,
+    encoding: 'utf8', timeout: 30000,
   });
   assert.equal(run.status, 1, run.error?.message ?? run.stderr + run.stdout);
   assert.match(run.stdout, /AgentBridge started/); assert.match(run.stdout, /AgentBridge stopped/);

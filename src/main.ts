@@ -78,9 +78,10 @@ async function main() {
     startup.signal.throwIfAborted();
     if (checkOnly) {
       // Adapter 自身的 --version 不会加载 Claude，--cli 才会将版本参数转发给原生二进制。
+      // 与 runtime 的 30 秒协议启动预算一致：CLI 2.1.328+ 冷启动可能超过 10 秒。
       const probe = spawnSync(process.execPath, [runtime.entry, '--cli', '--version'], {
         cwd, env: { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot },
-        stdio: 'ignore', timeout: 10000, killSignal: 'SIGKILL', windowsHide: true,
+        stdio: 'ignore', timeout: 30000, killSignal: 'SIGKILL', windowsHide: true,
       });
       if (probe.error || probe.status !== 0) throw new SetupError('Claude native CLI check failed; verify installation of the platform-specific dependency.');
       log.info('Configuration and runtime dependency check passed');
