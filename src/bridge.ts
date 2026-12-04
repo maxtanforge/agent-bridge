@@ -10,8 +10,8 @@ import { TaskFeedback } from './task-feedback.ts';
 import { nativeCommand } from './commands.ts';
 import { AttachmentError } from './attachments.ts';
 import { ConversationInputs } from './conversation-inputs.ts';
-import { SessionRestoreError } from './runtime.ts';
-import { ChatCommand, DeliveryState, isControlCommand, StopReason, incompleteReasonText, TaskState, TaskPhase, TaskPhaseLabel, TaskLimits, elapsedText } from './task.ts';
+import { ClaudeFailureError, SessionMissingError, SessionRestoreError } from './runtime.ts';
+import { ChatCommand, DeliveryState, isControlCommand, StopReason, claudeFailureText, incompleteReasonText, TaskState, TaskPhase, TaskPhaseLabel, TaskLimits, elapsedText } from './task.ts';
 
 /** 任务编排核心：用户鉴权、命令、单任务互斥与 FIFO 队列、会话、进度和取消。 */
 
@@ -493,7 +493,13 @@ export class Bridge {
       status = a.cancelled ? TaskState.Cancelled : TaskState.Failed;
       if (a.cancelled) result = cancellationText();
       else if (error instanceof SessionRestoreError) result = `原会话恢复失败，本条尚未发送给 Claude。已保留会话绑定；可重新发送以重试恢复，或先用 /new 明确新开会话。\n\n未执行的输入：\n${m.text}`;
+      else if (error instanceof SessionMissingError) {
+        // The transcript is provably gone; retrying cannot succeed and the binding only dead-ends.
+        try { this.db.forget(this.key(m)); } catch (forgetError) { this.report(forgetError, 'forget-session', id); }
+        result = `原会话的执行历史不再存在（可能已按保留期清理）。已解除会话绑定，直接重新发送即可从新会话开始。\n\n未执行的输入：\n${m.text}`;
+      }
       else if (error instanceof AttachmentError) result = error.message;
+      else if (error instanceof ClaudeFailureError) result = claudeFailureText(error.kind, error.title, error.details);
       else if (promptStarted) result = '运行中断，任务未正常完成。请检查工作区中的已有改动，再决定是否重试。';
       else result = '任务准备失败，尚未发送给 Claude。请检查运行环境后重新发送。';
       if (output) result = `${snapshot()}\n\n（${result}以上为部分输出。）`;

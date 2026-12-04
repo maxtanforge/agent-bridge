@@ -22,7 +22,11 @@ createInterface({ input: process.stdin }).on('line', line => {
   const m = JSON.parse(line);
   appendFileSync(join(dir, 'calls.jsonl'), JSON.stringify(m) + '\n');
   const result = result => send({ id: m.id, result });
-  if (m.method === 'initialize') return result({ protocolVersion: 1, agentCapabilities: { loadSession: config.load !== false, sessionCapabilities: { ...(config.resume === false ? {} : { resume: {} }), ...(config.close === false ? {} : { close: {} }) }, promptCapabilities: { image: config.image !== false } }, _meta: { steering: { supported: true } } });
+  if (m.method === 'initialize') return result({ protocolVersion: 1, agentCapabilities: { loadSession: config.load !== false, sessionCapabilities: { ...(config.resume === false ? {} : { resume: {} }), ...(config.close === false ? {} : { close: {} }), ...(config.status ? { status: {} } : {}) }, promptCapabilities: { image: config.image !== false } }, _meta: { steering: { supported: true } } });
+  if (m.method === 'session/status') {
+    if (config.status === 'missing') return send({ id: m.id, error: { code: -32002, message: 'session not found', data: { sessionId: m.params.sessionId } } });
+    return result({ status: 'saved' });
+  }
   if (['session/new', 'session/load', 'session/resume'].includes(m.method)) {
     if (config.fail && m.method !== 'session/new') return send({ id: m.id, error: { code: -32603, message: 'restore failed' } });
     sessionId = m.params.sessionId ?? 'saved';

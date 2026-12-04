@@ -40,6 +40,18 @@ for (const config of [{ fail: true }, { resume: false, load: false }]) test(`res
   assert.equal(calls().filter(c => c.method === 'session/load').length, 0);
   await assert.rejects(rt.prompt('saved', 'input'), /not ready/);
 }));
+test('a missing transcript skips the doomed resume and reports the session as missing', async () => scenario({ status: 'missing' }, async (rt, calls) => {
+  await assert.rejects(rt.open('saved', () => {}, permission), { name: 'SessionMissingError' });
+  assert.equal(calls().filter(c => c.method === 'session/status').length, 1);
+  assert.equal(calls().filter(c => c.method === 'session/resume').length, 0);
+  assert.equal(calls().filter(c => c.method === 'session/new').length, 0);
+  await assert.rejects(rt.prompt('saved', 'input'), /not ready/);
+}));
+test('a proven-alive transcript resumes without skipping status', async () => scenario({ status: 'saved' }, async (rt, calls) => {
+  await rt.open('saved', () => {}, permission);
+  assert.equal(calls().filter(c => c.method === 'session/status').length, 1);
+  assert.equal(calls().filter(c => c.method === 'session/resume').length, 1);
+}));
 test('negotiated close precedes termination and has bounded grace', async () => scenario({ hangClose: true }, async (rt, calls) => {
   await rt.open(undefined, () => {}, permission);
   const start = Date.now(); await rt.stop();

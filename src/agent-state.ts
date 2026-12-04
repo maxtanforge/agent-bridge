@@ -20,6 +20,7 @@ export class AgentState {
   private usage?: { used: number; size: number; amount?: number; currency: string };
   private capabilities?: { steering: boolean; image: boolean };
   private background?: BackgroundActivity;
+  private notice?: { title: string; severity: string };
   private options: { id: string; name: string; value: string; values: string[] }[] = [];
   apply(event: RuntimeEvent) {
     if (event.type === 'capabilities') { this.capabilities = { steering: event.steering, image: event.image }; return; }
@@ -58,6 +59,11 @@ export class AgentState {
         break;
       }
       case 'plan': this.plan = list(u.entries).slice(0, 50).map(object).map(e => ({ content: text(e.content), status: text(e.status, 40) })); break;
+      case 'notice': {
+        const title = text(u.title, 240);
+        if (title) this.notice = { title, severity: text(u.severity, 20) };
+        break;
+      }
       case 'usage_update': {
         if (typeof u.used !== 'number' || typeof u.size !== 'number' || !Number.isFinite(u.used) || !Number.isFinite(u.size)) return;
         const cost = object(u.cost);
@@ -110,6 +116,7 @@ export class AgentState {
     }
     const active = [...this.tools.values()].filter(activeTool);
     if (active.length) return `正在执行工具（${active.length} 项）：${active.slice(0, 3).map(t => t.title).join('；')}`;
+    if (this.notice) return `${this.notice.severity === 'error' ? '⚠ ' : '提示：'}${this.notice.title}`;
     const step = this.plan.find(e => e.status === 'in_progress');
     return step ? `当前计划：${step.content}` : fallback;
   }

@@ -25,7 +25,7 @@ export class AgentFeatures {
       onEvent: event => {
         if (this.current !== run || run.abort.signal.aborted) return;
         state.apply(event);
-        if (event.type === 'background' || (event.type === 'update' && ['tool_call', 'tool_call_update', 'plan'].includes(String(event.update.sessionUpdate)))) {
+        if (event.type === 'background' || (event.type === 'update' && ['tool_call', 'tool_call_update', 'plan', 'notice'].includes(String(event.update.sessionUpdate)))) {
           onActivity?.(this.interactions.count(key) ? waitingForAnswer : state.activityText());
         }
       },

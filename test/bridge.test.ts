@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { Bridge } from '../src/bridge.ts';
+import { ClaudeFailureError, SessionMissingError } from '../src/runtime.ts';
 import { Store } from '../src/store.ts';
 import type { Runtime, Inbound } from '../src/types.ts';
 
@@ -289,4 +290,38 @@ test('hanging channel cannot retain workspace lock or block shutdown forever', a
   await b.handle({ account: 'a', chat: 'c', thread: '', user: 'u', id: 'hang', text: 'go' });
   assert.equal(b.active, undefined); assert.equal(opens, 1);
   await b.stop(); db.close();
+});
+
+test('a structured Claude failure names the cause instead of a generic interruption', async () => {
+  const db = new Store(':memory:'); let final;
+  const runtime: Runtime = { async open() { return 's'; },
+    async prompt() { throw new ClaudeFailureError({ kind: 'rate_limited', title: 'Usage limit reached', details: 'The limit resets at 17:00.' }); },
+    async cancel() {}, async stop() {},
+  };
+  const bridge = new Bridge(db, runtime, {
+    async send() {},
+    async task(_m, reply) { if (reply.state !== 'running') final = reply; },
+  }, { users: ['u'], admins: [], workspace: 'w', replyMode: 'stream', taskTimeout: 10000, cancelGrace: 10 });
+  await bridge.handle({ account: 'a', chat: 'c', thread: '', user: 'u', id: 'm', text: 'go' });
+  assert.equal(final?.state, 'failed');
+  assert.match(final?.text ?? '', /用量限制/);
+  assert.match(final?.text ?? '', /Usage limit reached/);
+  db.close();
+});
+
+test('a missing transcript unbinds the dead session and tells the user to resend', async () => {
+  const db = new Store(':memory:'); let final;
+  const key = JSON.stringify(['feishu', 'a', 'c', '', 'u', 'w']);
+  db.saveSession(key, 'gone');
+  const runtime: Runtime = { async open() { throw new SessionMissingError('gone'); }, async cancel() {}, async stop() {} };
+  const bridge = new Bridge(db, runtime, {
+    async send() {},
+    async task(_m, reply) { if (reply.state !== 'running') final = reply; },
+  }, { users: ['u'], admins: [], workspace: 'w', replyMode: 'stream', taskTimeout: 10000, cancelGrace: 10 });
+  await bridge.handle({ account: 'a', chat: 'c', thread: '', user: 'u', id: 'm', text: 'go' });
+  assert.equal(final?.state, 'failed');
+  assert.match(final?.text ?? '', /执行历史不再存在/);
+  assert.match(final?.text ?? '', /未执行的输入/);
+  assert.equal(db.session(key), undefined, 'the dead binding must be removed');
+  db.close();
 });

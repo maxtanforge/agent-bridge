@@ -189,6 +189,40 @@ test('old adapters reject images before prompt', async () => {
   }
 });
 
+test('notices are forwarded as updates and the capability is advertised', async () => {
+  const rt = new AcpRuntime(process.cwd(), fixture);
+  const events: any[] = [];
+  let text = '';
+  try {
+    const s = await rt.open(undefined, c => text += c, permission, undefined, { onEvent: e => events.push(e) });
+    await rt.prompt(s, 'notice');
+    assert.ok(events.some(e => e.type === 'update' && e.update?.sessionUpdate === 'notice'
+      && e.update.title === 'Retrying API request'), JSON.stringify(events));
+    // The fixture echoes the clientCapabilities it received at initialize.
+    text = '';
+    await rt.prompt(s, 'inspect');
+    assert.ok(JSON.parse(text).capabilities.session?.notices, 'session.notices must be advertised');
+  } finally {
+    await rt.stop();
+  }
+});
+
+test('a turn ending with a session failure rejects with the structured cause', async () => {
+  const rt = new AcpRuntime(process.cwd(), fixture);
+  try {
+    const s = await rt.open(undefined, () => {}, permission);
+    await assert.rejects(rt.prompt(s, 'failure'), (error: any) => {
+      assert.equal(error.name, 'ClaudeFailureError');
+      assert.equal(error.kind, 'rate_limited');
+      assert.equal(error.title, 'Usage limit reached');
+      assert.match(String(error.details), /resets at 17:00/);
+      return true;
+    });
+  } finally {
+    await rt.stop();
+  }
+});
+
 test('mode config notification remains latest after ACK', async () => {
   const rt = new AcpRuntime(process.cwd(), fixture);
   const configs: any[] = [];

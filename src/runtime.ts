@@ -15,7 +15,10 @@ const SdkMessage = z.object({ sessionId: z.string(), message: z.unknown() });
 const SessionFailureMeta = z.object({
   jetbrains: z.object({
     air: z.object({
-      sessionFailure: z.object({ severity: z.literal('error'), category: z.string() }),
+      sessionFailure: z.object({
+        severity: z.literal('error'), category: z.string(),
+        kind: z.string().optional(), title: z.string().optional(), details: z.string().optional(),
+      }),
     }),
   }),
 });
@@ -23,6 +26,26 @@ const SessionFailureMeta = z.object({
 function sessionErrorCategory(meta: unknown): string | undefined {
   const result = SessionFailureMeta.safeParse(meta);
   return result.data?.jetbrains.air.sessionFailure.category;
+}
+
+function sessionFailure(meta: unknown): { kind?: string; title?: string; details?: string } | undefined {
+  const result = SessionFailureMeta.safeParse(meta);
+  const failure = result.data?.jetbrains.air.sessionFailure;
+  return failure ? { kind: failure.kind, title: failure.title, details: failure.details } : undefined;
+}
+
+/** A turn that Claude ended with the AIR session-failure metadata attached. */
+export class ClaudeFailureError extends Error {
+  readonly kind?: string;
+  readonly title?: string;
+  readonly details?: string;
+  constructor(failure: { kind?: string; title?: string; details?: string } | undefined) {
+    super(`Claude prompt failed: ${failure?.title ?? failure?.kind ?? 'unknown failure'}`);
+    this.name = 'ClaudeFailureError';
+    this.kind = failure?.kind;
+    this.title = failure?.title;
+    this.details = failure?.details;
+  }
 }
 
 const BackgroundMessages = [
@@ -41,6 +64,16 @@ export class SessionRestoreError extends Error {
     super(`Unable to restore session ${sessionId}; retry or explicitly start a new session`, { cause });
     this.sessionId = sessionId;
     this.name = 'SessionRestoreError';
+  }
+}
+
+/** `session/status` proved the stored transcript no longer exists; retrying the restore cannot succeed. */
+export class SessionMissingError extends Error {
+  readonly sessionId: string;
+  constructor(sessionId: string, cause?: unknown) {
+    super(`Session ${sessionId} has no stored transcript`, { cause });
+    this.sessionId = sessionId;
+    this.name = 'SessionMissingError';
   }
 }
 
@@ -122,7 +155,7 @@ export class AcpRuntime implements Runtime {
         }
       }
       if (u.sessionUpdate === 'config_option_update') { config = u.configOptions; hooks.onEvent?.({ type: 'config', options: config }); }
-      if (['available_commands_update', 'session_info_update'].includes(u.sessionUpdate) || (live && this.prompting && ['tool_call', 'tool_call_update', 'plan', 'usage_update'].includes(u.sessionUpdate))) {
+      if (['available_commands_update', 'session_info_update'].includes(u.sessionUpdate) || (live && this.prompting && ['tool_call', 'tool_call_update', 'plan', 'usage_update', 'notice'].includes(u.sessionUpdate))) {
         hooks.onEvent?.({ type: 'update', update: u });
       }
       if (live && this.prompting && u.sessionUpdate === 'agent_message_chunk' && u.content.type === 'text') {
@@ -201,6 +234,9 @@ export class AcpRuntime implements Runtime {
       const init = await connection.agent.request('initialize', {
         protocolVersion: PROTOCOL_VERSION, clientCapabilities: {
           ...(hooks.onQuestion ? { elicitation: { form: {} } } : {}),
+          // Advisories (API retries, MCP startup problems) travel as structured
+          // notices instead of bold-label transcript lines inside the answer.
+          session: { notices: {} },
           _meta: { jetbrains: { air: { version: 1, capabilities: ['backgroundSubagents', 'sessionFailure'] } } },
         }, clientInfo: { name: 'agent-bridge', version },
       }, opts());
@@ -211,11 +247,21 @@ export class AcpRuntime implements Runtime {
       hooks.onEvent?.({ type: 'capabilities', steering: this.steering, image: init.agentCapabilities?.promptCapabilities?.image === true });
       const restore = async () => {
         try {
+          // Prove the transcript still exists before a doomed resume: CLI cleanup
+          // removes old transcripts, and a dead binding dead-ends every retry.
+          if (init.agentCapabilities?.sessionCapabilities?.status) {
+            try { await connection.agent.request('session/status', { sessionId: old! }, opts()); }
+            catch (error) { signal?.throwIfAborted(); throw new SessionMissingError(old!, error); }
+          }
           const params = { sessionId: old!, ...sessionParams };
           if (init.agentCapabilities?.sessionCapabilities?.resume) return { ...await connection.agent.request<import('@agentclientprotocol/sdk/unstable').ResumeSessionResponse>('session/resume', params, opts()), sessionId: old! };
           if (init.agentCapabilities?.loadSession) return { ...await connection.agent.request<import('@agentclientprotocol/sdk/unstable').LoadSessionResponse>('session/load', params, opts()), sessionId: old! };
           throw new Error('Session restoration unavailable');
-        } catch (error) { signal?.throwIfAborted(); throw new SessionRestoreError(old!, error); }
+        } catch (error) {
+          signal?.throwIfAborted();
+          if (error instanceof SessionMissingError) throw error;
+          throw new SessionRestoreError(old!, error);
+        }
       };
       const selected = old ? await restore() : await connection.agent.request<import('@agentclientprotocol/sdk/unstable').NewSessionResponse>('session/new', sessionParams, opts());
       if (!selected) throw new Error('Missing session');
@@ -266,7 +312,7 @@ export class AcpRuntime implements Runtime {
       const { stopReason, _meta } = await connection.agent.request('session/prompt', { sessionId, prompt });
       if (stopReason === StopReason.EndTurn && _meta && sessionErrorCategory(_meta)) {
         // AIR reports certain provider errors as an end_turn carrying failure metadata.
-        throw new Error('Claude prompt failed');
+        throw new ClaudeFailureError(sessionFailure(_meta));
       }
       if (stopReason !== StopReason.EndTurn || !background.tracked) return stopReason;
       background.waiting = true;

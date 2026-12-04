@@ -75,6 +75,19 @@ createInterface({ input: process.stdin }).on('line', line => {
     if (text === 'mode-change') {
       update('native', { sessionUpdate: 'current_mode_update', currentModeId: 'default' });
     }
+    if (text === 'notice') {
+      update('native', { sessionUpdate: 'notice', title: 'Retrying API request', severity: 'warning' });
+    }
+    if (text === 'failure') {
+      ok({
+        stopReason: 'end_turn',
+        _meta: { jetbrains: { air: { sessionFailure: {
+          severity: 'error', category: 'limit', kind: 'rate_limited',
+          title: 'Usage limit reached', details: 'The limit resets at 17:00.', actions: ['retry'],
+        } } } },
+      });
+      return;
+    }
     if (text === 'question') {
       send({
         id: 'question', method: 'elicitation/create',
