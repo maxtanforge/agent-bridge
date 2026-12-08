@@ -53,6 +53,8 @@ export interface Channel {
   prepare?(message: Inbound, signal: AbortSignal): Promise<PromptAttachment[]>;
   /** 发送富文本消息（自动分片）；signal 中止后停止发送剩余分片。 */
   send(message: Inbound, text: string, signal?: AbortSignal): Promise<void>;
+  /** 把工作区里的一个文件上传并以图片或文件消息回传到原消息；需要渠道支持。 */
+  sendFile?(message: Inbound, file: { name: string; data: Buffer }, signal?: AbortSignal): Promise<void>;
   /** 流式任务回复；实现负责 CardKit 卡片生命周期与富文本降级。 */
   task?(message: Inbound, reply: TaskReply, signal?: AbortSignal): Promise<void>;
   /** 任务结束后清理渠道侧状态（如关闭未完成的流式卡片）。 */

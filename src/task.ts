@@ -81,7 +81,7 @@ export function claudeFailureText(kind: string | undefined, title?: string, deta
 import { nativeCommand } from './commands.ts';
 export const ChatCommand = { Cancel: '/cancel', New: '/new', Result: '/result', Status: '/status', Queue: '/queue' } as const;
 const controlCommands = new Set<string>(Object.values(ChatCommand));
-export const isControlCommand = (text: string): boolean => controlCommands.has(text) || /^\/(?:cancel|result|retry)\s/.test(text) || text === '/retry' || !!nativeCommand(text);
+export const isControlCommand = (text: string): boolean => controlCommands.has(text) || /^\/(?:cancel|result|retry|file)\s/.test(text) || text === '/retry' || text === '/file' || !!nativeCommand(text);
 
 export const TaskLimits = {
   DefaultTimeoutMs: 2 * 60 * 60 * 1000,

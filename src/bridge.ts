@@ -1,4 +1,6 @@
 import { randomUUID } from 'node:crypto';
+import { basename, resolve as resolvePath, sep } from 'node:path';
+import { readFileSync, realpathSync, statSync } from 'node:fs';
 import { pino } from 'pino';
 import type { Store } from './store.ts';
 import type { Channel, Inbound, Runtime, TaskReply } from './types.ts';
@@ -43,6 +45,8 @@ type Options = {
   onFatal?: () => void;
 };
 type Queued = { id: string; message: Inbound; acknowledgement: Promise<boolean> };
+/** /file 的可预期失败：消息即错误说明，不进入内部错误日志。 */
+class WorkspaceFileError extends Error {}
 /** 一个活动任务的内存状态；active 存在即独占全局工作区（单实例单任务）。 */
 type Active = {
   id: string;
@@ -269,6 +273,21 @@ export class Bridge {
         const active = this.active;
         if (active?.id === resolved && this.canManage(m, active.message)) await this.cancel();
         else await this.cancelQueued(m, resolved);
+        return;
+      }
+      if (m.text === '/file' || /^\/file\s/.test(m.text)) {
+        const reference = m.text.slice('/file'.length).trim();
+        if (!reference) { await this.send(m, '用法：/file <工作区相对路径>，把工作区里的文件发回聊天（图片最多 10 MiB，其它文件最多 25 MiB）。'); return; }
+        try {
+          const file = this.readWorkspaceFile(reference);
+          const sent = await this.deliver(signal => this.channel.sendFile
+            ? this.channel.sendFile(m, file, signal)
+            : Promise.reject(new Error('channel does not support sendFile')), true);
+          if (!sent) await this.send(m, '文件发送失败，请稍后重试；文件仍保留在工作区。');
+        } catch (error) {
+          if (error instanceof WorkspaceFileError) await this.send(m, error.message);
+          else { this.report(error, 'send-file'); await this.send(m, '文件读取失败，请稍后重试。'); }
+        }
         return;
       }
       if (m.text === '/retry' || /^\/retry\s/.test(m.text)) {
@@ -661,6 +680,22 @@ export class Bridge {
         done();
       }
     }
+  }
+  private workspaceReal?: string;
+  /** 读取工作区内文件：realpath 解析并限制在真实工作区根内，拒绝目录，按类型限大小。 */
+  private readWorkspaceFile(reference: string): { name: string; data: Buffer } {
+    const root = this.workspaceReal ??= realpathSync(this.options.workspace);
+    const target = resolvePath(root, reference);
+    let real: string;
+    try { real = realpathSync(target); }
+    catch { throw new WorkspaceFileError('文件不存在或无法读取；请确认工作区里的相对路径。'); }
+    if (real !== root && !real.startsWith(root + sep)) throw new WorkspaceFileError('路径超出工作区，不能发送工作区外的文件。');
+    const stats = statSync(real);
+    if (stats.isDirectory()) throw new WorkspaceFileError('这是一个目录；/file 只发送单个文件。');
+    const image = /\.(png|jpe?g|gif|webp)$/i.test(real);
+    const limit = image ? 10 * 1024 * 1024 : 25 * 1024 * 1024;
+    if (stats.size > limit) throw new WorkspaceFileError(`文件超过 ${image ? 10 : 25} MiB 上限，请压缩后重试。`);
+    return { name: basename(real), data: readFileSync(real) };
   }
   private stopRuntime(task: Active) {
     return task.runtimeCleanup ??= Promise.resolve().then(() => this.runtime.stop());

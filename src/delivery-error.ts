@@ -3,9 +3,9 @@
 // https://open.feishu.cn/document/uAjLw4CM/ukTMukTMukTM/reference/im-v1/guide/faq
 const rateLimits = new Set([230020, 99991400]);
 /** 投递错误类别的全集：api（平台业务码）、transient（可重试）、permanent（不重试），
- *  其余为具体协议缺陷场景（卡片/引用响应缺少 id）。 */
+ *  其余为具体协议缺陷场景（卡片/引用/上传响应缺少 id）。 */
 export const DeliveryCategories = ['api', 'transient', 'permanent',
-  'missing_card_id', 'missing_card_message_id'] as const;
+  'missing_card_id', 'missing_card_message_id', 'missing_image_key', 'missing_file_key'] as const;
 export type DeliveryCategory = typeof DeliveryCategories[number];
 const transientNetwork = new Set(['ECONNRESET', 'ECONNREFUSED', 'EPIPE', 'EAI_AGAIN', 'ENETUNREACH', 'EHOSTUNREACH']);
 export class DeliveryError extends Error {

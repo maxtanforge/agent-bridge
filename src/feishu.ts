@@ -2,6 +2,7 @@
 import { AttachmentError, decodeAttachment } from './attachments.ts';
 import * as lark from '@larksuiteoapi/node-sdk';
 import { AsyncLocalStorage } from 'node:async_hooks';
+import { createHash } from 'node:crypto';
 import { DeliveryError, deliveryFailure, apiDeliveryFailure } from './delivery-error.ts';
 import { z } from 'zod';
 import type { Logger } from 'pino';
@@ -227,4 +228,27 @@ export class Feishu implements Channel {
     } catch (error) { throw deliveryFailure(error); }
   }
   send(m: Inbound, text: string, signal?: AbortSignal) { return this.replies.send(m, text, signal); }
+  /** 上传工作区文件并回传到原消息：扩展名决定图片或文件通道；uuid 由内容派生以支持幂等重试。 */
+  async sendFile(m: Inbound, file: { name: string; data: Buffer }, signal?: AbortSignal) {
+    try {
+      signal?.throwIfAborted();
+      const uuid = createHash('sha256').update(file.data).update(file.name).digest('hex').slice(0, 32);
+      const image = /\.(png|jpe?g|gif|webp)$/i.test(file.name);
+      if (image) {
+        // SDK 的上传响应声明与运行时形状不一致，按运行时 { code, data } 处理。
+        const response = await this.signals.run(signal, () => this.client.im.image.create({ data: { image_type: 'message', image: file.data } })) as { code?: number; data?: { image_key?: string } };
+        if (response.code !== 0) throw apiDeliveryFailure(response.code);
+        const key = response.data?.image_key;
+        if (!key) throw new DeliveryError('missing_image_key', false);
+        await this.reply(m, 'image', JSON.stringify({ image_key: key }), uuid, signal);
+        return;
+      }
+      const fileType = file.name.toLowerCase().endsWith('.pdf') ? 'pdf' : 'stream';
+      const response = await this.signals.run(signal, () => this.client.im.file.create({ data: { file_type: fileType, file_name: file.name, file: file.data } })) as { code?: number; data?: { file_key?: string } };
+      if (response.code !== 0) throw apiDeliveryFailure(response.code);
+      const key = response.data?.file_key;
+      if (!key) throw new DeliveryError('missing_file_key', false);
+      await this.reply(m, 'file', JSON.stringify({ file_key: key }), uuid, signal);
+    } catch (error) { throw deliveryFailure(error); }
+  }
 }

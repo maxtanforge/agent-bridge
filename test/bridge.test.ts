@@ -1,5 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { mkdtempSync, writeFileSync, mkdirSync, symlinkSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { Bridge } from '../src/bridge.ts';
 import { ClaudeFailureError, SessionMissingError } from '../src/runtime.ts';
 import { Store } from '../src/store.ts';
@@ -324,4 +327,40 @@ test('a missing transcript unbinds the dead session and tells the user to resend
   assert.match(final?.text ?? '', /未执行的输入/);
   assert.equal(db.session(key), undefined, 'the dead binding must be removed');
   db.close();
+});
+
+test('/file sends a workspace file through the channel with escape and size guards', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const workspace = mkdtempSync(join(tmpdir(), 'bridge-file-'));
+  writeFileSync(join(workspace, 'out.txt'), 'hello');
+  mkdirSync(join(workspace, 'sub'));
+  writeFileSync(join(workspace, 'big.bin'), Buffer.alloc(30 * 1024 * 1024));
+  symlinkSync(join(workspace, 'secret.txt'), join(workspace, 'link.txt'));
+  writeFileSync(join(workspace, 'secret.txt'), 'top secret');
+  const db = new Store(':memory:'); const files: { name: string; data: Buffer }[] = []; const sent: string[] = [];
+  const bridge = new Bridge(db, { async open() { return 's'; }, async prompt() { return 'end_turn'; }, async cancel() {}, async stop() {} }, {
+    async send(_m, text) { sent.push(text); },
+    async sendFile(_m, f) { files.push({ name: f.name, data: f.data }); },
+  }, { users: ['u'], admins: [], workspace, taskTimeout: 10000, cancelGrace: 10 });
+  try {
+    const user = { account: 'a', chat: 'c', thread: '', user: 'u' };
+    await bridge.handle({ ...user, id: 'f1', text: '/file out.txt' });
+    assert.deepEqual(files.map(f => f.name), ['out.txt']);
+    assert.equal(files[0].data.toString(), 'hello');
+    await bridge.handle({ ...user, id: 'f2', text: '/file ../outside.txt' });
+    assert.match(sent.at(-1)!, /工作区|路径/);
+    await bridge.handle({ ...user, id: 'f3', text: '/file link.txt' });
+    assert.match(sent.at(-1)!, /工作区|路径/);
+    await bridge.handle({ ...user, id: 'f4', text: '/file missing.txt' });
+    assert.match(sent.at(-1)!, /不存在/);
+    await bridge.handle({ ...user, id: 'f5', text: '/file big.bin' });
+    assert.match(sent.at(-1)!, /大小|超过/);
+    await bridge.handle({ ...user, id: 'f6', text: '/file sub' });
+    assert.match(sent.at(-1)!, /目录|文件/);
+    await bridge.handle({ ...user, id: 'f7', text: '/file' });
+    assert.match(sent.at(-1)!, /用法/);
+  } finally {
+    rmSync(workspace, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    db.close();
+  }
 });
