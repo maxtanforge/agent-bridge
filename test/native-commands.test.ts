@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { setImmediate as nextTurn } from 'node:timers/promises';
 import { Bridge } from '../src/bridge.ts';
 import { Store } from '../src/store.ts';
-import { SessionRestoreError } from '../src/runtime.ts';
+import { PreferenceUnavailableError, SessionRestoreError } from '../src/runtime.ts';
 import type { Inbound, Runtime, RuntimeHooks } from '../src/types.ts';
 
 const message: Inbound = { account: 'a', chat: 'c', thread: 't', user: 'u', id: 'work', text: 'work' };
@@ -415,4 +415,49 @@ test('attachments are prepared only when authorized work executes, never for rej
     await f.command('/cancel all'); f.finish(); await run;
     assert.deepEqual(prepared, ['work']);
   } finally { await f.close(); }
+});
+
+test('model and effort preferences validate against the negotiated options when available', async () => {
+  const f = fixture(); const running = f.bridge.handle(message);
+  try {
+    await nextTurn();
+    f.hooks().onEvent?.({ type: 'config', options: [
+      { id: 'model', name: 'Model', category: 'model', type: 'select', currentValue: 'm1', options: [
+        { value: 'm1', name: 'M1', _meta: { jetbrains: { air: { version: 1, reasoningEfforts: { values: ['high', 'xhigh'], recommended: 'high' } } } } },
+        { value: 'm2', name: 'M2' },
+      ] },
+      { id: 'effort', name: 'Effort', category: 'thought_level', type: 'select', currentValue: 'high', options: [{ value: 'high', name: 'High' }, { value: 'xhigh', name: 'Xhigh' }] },
+    ] });
+    f.finish(); await running;
+    await f.command('/model bogus-model');
+    assert.match(f.sent.at(-1)!, /m1、m2/);
+    assert.equal(f.db.preferences(f.bridge.key(message)).model, undefined);
+    await f.command('/effort low');
+    assert.match(f.sent.at(-1)!, /high、xhigh/);
+    assert.equal(f.db.preferences(f.bridge.key(message)).effort, undefined);
+    await f.command('/effort xhigh');
+    assert.equal(f.db.preferences(f.bridge.key(message)).effort, 'xhigh');
+    // A model without per-model efforts falls back to the effort option's own values.
+    await f.command('/model m2');
+    assert.equal(f.db.preferences(f.bridge.key(message)).model, 'm2');
+    await f.command('/effort low');
+    assert.match(f.sent.at(-1)!, /high、xhigh/);
+  } finally { await f.close(); }
+});
+
+test('preferences without a negotiated snapshot still save and run', async () => {
+  const f = fixture();
+  await f.command('/model whatever-model');
+  assert.match(f.sent.at(-1)!, /已保存/);
+  assert.equal(f.db.preferences(f.bridge.key(message)).model, 'whatever-model');
+  await f.close();
+});
+
+test('an unsupported saved preference fails with the offending value and the fix command', async () => {
+  const f = fixture();
+  f.runtime.open = async () => { throw new PreferenceUnavailableError('model', 'bogus-model'); };
+  await f.bridge.handle({ ...message, id: 'run-1', text: 'go' });
+  assert.match(f.sent.at(-1)!, /bogus-model/);
+  assert.match(f.sent.at(-1)!, /\/model default/);
+  await f.close();
 });

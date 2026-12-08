@@ -34,6 +34,19 @@ function sessionFailure(meta: unknown): { kind?: string; title?: string; details
   return failure ? { kind: failure.kind, title: failure.title, details: failure.details } : undefined;
 }
 
+/** 会话偏好启动校验失败：偏好已保存但当前运行时不支持；任务文案需点名修复命令。 */
+export class PreferenceUnavailableError extends Error {
+  readonly category: 'model' | 'effort';
+  readonly value: string;
+  constructor(category: 'model' | 'effort', value: string) {
+    super(`${category} preference unavailable: ${value}`);
+    this.name = 'PreferenceUnavailableError';
+    this.category = category;
+    this.value = value;
+    (this as { code?: string }).code = 'PREFERENCE_UNAVAILABLE';
+  }
+}
+
 /** A turn that Claude ended with the AIR session-failure metadata attached. */
 export class ClaudeFailureError extends Error {
   readonly kind?: string;
@@ -298,7 +311,9 @@ export class AcpRuntime implements Runtime {
       for (const [category, value] of [['model', hooks.model], ['thought_level', hooks.effort]] as const) {
         if (value === undefined) continue;
         const option = config.find(o => o.category === category || o.id === (category === 'model' ? 'model' : 'effort'));
-        if (!option || option.type !== 'select' || !option.options.flatMap(o => 'options' in o ? o.options : [o]).some(o => o.value === value)) throw new Error(`${category} preference unavailable`);
+        if (!option || option.type !== 'select' || !option.options.flatMap(o => 'options' in o ? o.options : [o]).some(o => o.value === value)) {
+          throw new PreferenceUnavailableError(category === 'model' ? 'model' : 'effort', value);
+        }
         const result = await connection.agent.request<import('@agentclientprotocol/sdk/unstable').SetSessionConfigOptionResponse>('session/set_config_option', { sessionId: selected.sessionId, configId: option.id, value }, opts());
         config = result.configOptions;
         if (!config.some(o => o.id === option.id && o.currentValue === value)) throw new Error(`${category} preference not confirmed`);

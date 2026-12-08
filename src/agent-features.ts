@@ -97,6 +97,13 @@ export class AgentFeatures {
         const value = argument === 'default' ? undefined : name === 'mode' && argument === 'execute' ? 'bypassPermissions' : argument;
         if (name === 'mode' && !['plan', 'bypassPermissions', undefined].includes(value)) { await reply('用法：/mode plan 或 /mode execute'); break; }
         if (value && (value.length > 160 || /\s/.test(value))) { await reply('配置值无效，请使用 /config 中的单个选项值。'); break; }
+        if (value && name !== 'mode') {
+          const known = name === 'model' ? state.optionValues('model') : state.effortValues(this.db.preferences(key).model);
+          if (known && !known.includes(value)) {
+            await reply(`「${argument}」不在当前可选值中。可选：${known.join('、')}\n/config 查看详情；/${name} default 恢复默认。`);
+            break;
+          }
+        }
         this.db.setPreference(key, name, value); await reply('已保存下次任务偏好；启动时按 Claude 实际能力校验，不支持时不会执行任务。'); break;
       }
     }

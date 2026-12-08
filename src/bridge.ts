@@ -10,7 +10,7 @@ import { TaskFeedback } from './task-feedback.ts';
 import { nativeCommand } from './commands.ts';
 import { AttachmentError } from './attachments.ts';
 import { ConversationInputs } from './conversation-inputs.ts';
-import { ClaudeFailureError, SessionMissingError, SessionRestoreError } from './runtime.ts';
+import { ClaudeFailureError, PreferenceUnavailableError, SessionMissingError, SessionRestoreError } from './runtime.ts';
 import { ChatCommand, DeliveryState, isControlCommand, StopReason, claudeFailureText, incompleteReasonText, TaskState, TaskPhase, TaskPhaseLabel, TaskLimits, elapsedText } from './task.ts';
 
 /** 任务编排核心：用户鉴权、命令、单任务互斥与 FIFO 队列、会话、进度和取消。 */
@@ -535,6 +535,9 @@ export class Bridge {
       status = a.cancelled ? TaskState.Cancelled : TaskState.Failed;
       if (a.cancelled) result = cancellationText();
       else if (error instanceof SessionRestoreError) result = `原会话恢复失败，本条尚未发送给 Claude。已保留会话绑定；可重新发送以重试恢复，或先用 /new 明确新开会话。\n\n未执行的输入：\n${m.text}`;
+      else if (error instanceof PreferenceUnavailableError) {
+        result = `会话偏好「${error.value}」不被 Claude 支持，任务未执行。用 /config 查看可选值，或发送 /${error.category} default 恢复默认。`;
+      }
       else if (error instanceof SessionMissingError) {
         // The transcript is provably gone; retrying cannot succeed and the binding only dead-ends.
         try { this.db.forget(this.key(m)); } catch (forgetError) { this.report(forgetError, 'forget-session', id); }

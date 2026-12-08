@@ -22,6 +22,7 @@ export class AgentState {
   private background?: BackgroundActivity;
   private notice?: { title: string; severity: string };
   private options: { id: string; name: string; value: string; values: string[] }[] = [];
+  private rawConfig: Record<string, unknown>[] = [];
   apply(event: RuntimeEvent) {
     if (event.type === 'capabilities') { this.capabilities = { steering: event.steering, image: event.image }; return; }
     if (event.type === 'config') { this.config(event.options); return; }
@@ -84,8 +85,26 @@ export class AgentState {
     return this.diffFiles.size ? `ACP 报告的文件变更（最多 20 项）：\n${[...this.diffFiles].map(name => `- ${name}`).join('\n')}` : '';
   }
   private config(values: unknown[]) {
-    this.options = values.slice(0, 30).map(object).map(o => ({ id: text(o.id, 80), name: text(o.name, 80), value: text(o.currentValue, 120),
+    this.rawConfig = values.slice(0, 30).map(object);
+    this.options = this.rawConfig.map(o => ({ id: text(o.id, 80), name: text(o.name, 80), value: text(o.currentValue, 120),
       values: list(o.options).flatMap(item => { const v = object(item); return Array.isArray(v.options) ? v.options : [v]; }).slice(0, 50).map(object).map(v => text(v.value, 100)).filter(Boolean) }));
+  }
+  /** 最近一次协商的 select 选项可选值；没有快照时返回 undefined。 */
+  optionValues(id: string): string[] | undefined {
+    const values = this.options.find(o => o.id === id)?.values;
+    return values?.length ? values : undefined;
+  }
+  /** 指定模型（缺省为当前模型）的 effort 可选值：优先读条目上的
+   *  `_meta.jetbrains.air.reasoningEfforts`，否则回退 effort 选项自身的可选值。 */
+  effortValues(model?: string): string[] | undefined {
+    const raw = this.rawConfig.find(o => text(o.id, 80) === 'model');
+    const entries = list(raw?.options).map(object);
+    const current = model ?? text(raw?.currentValue, 120);
+    const selected = entries.find(entry => entry.value === current);
+    const efforts = object(object(object(selected?._meta)?.jetbrains)?.air)?.reasoningEfforts;
+    const values = object(efforts).values;
+    if (Array.isArray(values) && values.length && values.every(v => typeof v === 'string')) return values as string[];
+    return this.optionValues('effort');
   }
   commandsText() { return this.commands.length ? this.commands.map(c => `/${c.name.replace(/^\//, '')} — ${c.description}`).join('\n') : '尚未收到当前会话的 Claude 命令列表；先运行一次任务。'; }
   toolsText() {

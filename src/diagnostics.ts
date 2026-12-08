@@ -15,8 +15,8 @@ export class StartupStorageError extends Error {
 }
 export function errorFacts(error: unknown) {
   const value = error && typeof error === 'object' ? error as Record<string, unknown> : {};
-  const names = ['Error', 'TypeError', 'RangeError', 'AbortError', 'TimeoutError', 'DeliveryError'];
-  const codes = ['ERR_SQLITE_ERROR', 'SQLITE_BUSY', 'ECONNRESET', 'ECONNREFUSED', 'ETIMEDOUT', 'ENOTFOUND', 'EAI_AGAIN', 'ABORT_ERR', 'EACCES', 'EPERM', 'ENOENT', 'EROFS', 'ENOTDIR', 'ENOSPC', 'ACP_TERMINATION_TIMEOUT'];
+  const names = ['Error', 'TypeError', 'RangeError', 'AbortError', 'TimeoutError', 'DeliveryError', 'PreferenceUnavailableError'];
+  const codes = ['ERR_SQLITE_ERROR', 'SQLITE_BUSY', 'ECONNRESET', 'ECONNREFUSED', 'ETIMEDOUT', 'ENOTFOUND', 'EAI_AGAIN', 'ABORT_ERR', 'EACCES', 'EPERM', 'ENOENT', 'EROFS', 'ENOTDIR', 'ENOSPC', 'ACP_TERMINATION_TIMEOUT', 'PREFERENCE_UNAVAILABLE'];
   const delivery = error instanceof DeliveryError ? error : undefined;
   return {
     errorKind: typeof value.name === 'string' && names.includes(value.name) ? value.name : 'UnknownError',
