@@ -87,6 +87,7 @@ export class Bridge {
     this.features = new AgentFeatures(db, runtime, { workspace: options.workspace, key: m => this.key(m), send: (m, text) => this.send(m, text),
       steer: m => this.supplement(m),
       question: (m, text, id) => this.question(m, text, id),
+      admin: m => this.options.admins.includes(m.user),
       busy: key => !!(this.active && this.key(this.active.message) === key) || this.queue.some(entry => this.key(entry.message) === key) });
   }
   /** 会话键：应用+聊天+话题+用户+工作区；不同用户/话题不共享 Agent 会话。 */
@@ -422,6 +423,9 @@ export class Bridge {
     let timedOut = false;
     let promptStarted = false;
     let backgroundWaited = false;
+    // 累计 token 用量与最近一次上下文/费用快照；任务结束时落库（W8）。
+    const usage = { inputTokens: 0, cachedInputTokens: 0, cachedWriteTokens: 0, outputTokens: 0 };
+    let context: { used: number; size: number; costUsd?: number } | undefined;
     const deadline = setTimeout(() => {
       if (a.cancelled) return;
       timedOut = true;
@@ -505,6 +509,17 @@ export class Bridge {
             a.phase = TaskPhase.WaitingBackground;
           }
           featureRun?.hooks.onEvent?.(event);
+          if (event.type === 'usage') {
+            usage.inputTokens += event.usage.inputTokens;
+            usage.cachedInputTokens += event.usage.cachedInputTokens;
+            usage.cachedWriteTokens += event.usage.cachedWriteTokens;
+            usage.outputTokens += event.usage.outputTokens;
+          }
+          if (event.type === 'update' && event.update.sessionUpdate === 'usage_update') {
+            const cost = event.update.cost as { amount?: unknown } | undefined;
+            context = { used: Number(event.update.used), size: Number(event.update.size),
+              ...(typeof cost?.amount === 'number' && Number.isFinite(cost.amount) ? { costUsd: cost.amount } : {}) };
+          }
           if (event.type === 'update' && !['available_commands_update', 'session_info_update'].includes(String(event.update.sessionUpdate))) {
             a.lastActivityAt = Date.now();
             a.lastActivityDetail = featureRun?.state.activityText().split('\n')[0];
@@ -588,6 +603,11 @@ export class Bridge {
       }
       const changes = featureRun?.state.changeSummary();
       if (changes) result += `\n\n${changes}`;
+      // cost 是 Adapter 进程内的累计值；当前每个任务独立进程，等于本任务费用（W6 复用开启后需改为差值）。
+      if (usage.inputTokens || usage.outputTokens || usage.cachedInputTokens || usage.cachedWriteTokens || context) {
+        try { this.db.recordUsage(id, { ...usage, ...(context ? { contextUsed: context.used, contextSize: context.size, costUsd: context.costUsd } : {}) }); }
+        catch (error) { this.report(error, 'record-usage', id); }
+      }
       try { this.db.complete(id, status, result); } catch (error) {
         this.fatal(error, 'save-result', id);
         result += '\n\n结果保存失败，服务已停止接收新任务。请保留本条回复并检查存储；不要直接重发已执行的任务。';

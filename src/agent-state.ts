@@ -27,6 +27,7 @@ export class AgentState {
     if (event.type === 'capabilities') { this.capabilities = { steering: event.steering, image: event.image }; return; }
     if (event.type === 'config') { this.config(event.options); return; }
     if (event.type === 'background') { this.background = event.activity; return; }
+    if (event.type === 'usage') return;
     const u = event.update;
     switch (u.sessionUpdate) {
       case 'session_info_update':

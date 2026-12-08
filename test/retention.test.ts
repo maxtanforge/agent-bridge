@@ -219,3 +219,27 @@ test('a running instance sweeps expired rows without waiting for a restart', () 
     assert.ok(db.db.prepare('SELECT 1 FROM messages WHERE id=?').get('recent-message'));
   } finally { db.close(); }
 });
+
+test('task usage is recorded, owner-scoped, aggregated and swept with tasks', () => {
+  const db = new Store(':memory:', 30 * day);
+  try {
+    const keyOf = (user: string) => JSON.stringify(['feishu', 'app', 'chat', '', user, 'w']);
+    db.accept('t1', keyOf('alice'), 'm1');
+    db.accept('t2', keyOf('bob'), 'm2');
+    db.recordUsage('t1', { inputTokens: 100, cachedInputTokens: 50, cachedWriteTokens: 10, outputTokens: 20, contextUsed: 5000, contextSize: 100000, costUsd: 0.25 });
+    db.recordUsage('t2', { inputTokens: 200, cachedInputTokens: 0, cachedWriteTokens: 0, outputTokens: 5 });
+    const last = db.lastUsage(keyOf('alice'))!;
+    assert.equal(last.inputTokens, 100);
+    assert.equal(last.outputTokens, 20);
+    assert.equal(last.costUsd, 0.25);
+    assert.equal(last.contextUsed, 5000);
+    assert.equal(db.lastUsage(keyOf('carol')), undefined);
+    const stats = db.usageByUser();
+    assert.deepEqual(stats.find(r => r.user === 'bob'), { user: 'bob', tasks: 1, inputTokens: 200, outputTokens: 5, costUsd: 0 });
+    // 过期任务行连带清理其用量行。
+    db.db.prepare('UPDATE tasks SET at=? WHERE id=?').run(Date.now() - 31 * day, 't1');
+    db.sweepExpired(30 * day);
+    assert.equal(db.db.prepare('SELECT count(*) AS n FROM task_usage').get()!.n, 1);
+    assert.equal(db.lastUsage(keyOf('alice')), undefined);
+  } finally { db.close(); }
+});

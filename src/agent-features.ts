@@ -5,7 +5,7 @@ import { nativeCommand, NativeHelp } from './commands.ts';
 import type { Store } from './store.ts';
 import type { Inbound, Runtime, RuntimeHooks } from './types.ts';
 
-type Ports = { workspace: string; key(m: Inbound): string; busy(key: string): boolean; send(m: Inbound, text: string): Promise<boolean>; question(m: Inbound, text: string, id: string): Promise<boolean | string>; steer(m: Inbound): Promise<void> };
+type Ports = { workspace: string; key(m: Inbound): string; busy(key: string): boolean; admin(m: Inbound): boolean; send(m: Inbound, text: string): Promise<boolean>; question(m: Inbound, text: string, id: string): Promise<boolean | string>; steer(m: Inbound): Promise<void> };
 type Run = { key: string; state: AgentState; session?: string; executing: boolean; abort: AbortController };
 export class AgentFeatures {
   private states = new Map<string, AgentState>();
@@ -60,7 +60,19 @@ export class AgentFeatures {
       case 'commands': await reply(state.commandsText()); break;
       case 'tools': await reply(state.toolsText()); break;
       case 'plan': await reply(state.planText()); break;
-      case 'usage': await reply(state.usageText()); break;
+      case 'usage': {
+        const live = state.usageText();
+        if (!live.startsWith('尚未收到')) { await reply(live); break; }
+        const saved = this.db.lastUsage(key);
+        await reply(saved ? `最近任务的用量（${new Date(saved.at).toLocaleString('zh-CN')}）：输入 ${saved.inputTokens}，缓存读 ${saved.cachedInputTokens}，缓存写 ${saved.cachedWriteTokens}，输出 ${saved.outputTokens} token${saved.contextUsed !== undefined ? `，结束上下文 ${saved.contextUsed} / ${saved.contextSize ?? '?'}` : ''}${saved.costUsd !== undefined ? `\n费用估算 ${saved.costUsd} USD` : ''}\n费用为运行时估算，以网关账单为准。` : '尚未收到运行时用量数据。');
+        break;
+      }
+      case 'stats': {
+        if (!this.ports.admin(m)) { await reply('仅管理员可查看用量汇总。'); break; }
+        const rows = this.db.usageByUser();
+        await reply(rows.length ? `保留期内的用量汇总（费用为 Claude 估算，以网关账单为准）：\n${rows.map(r => `${r.user}：${r.tasks} 项任务，输入 ${r.inputTokens}，输出 ${r.outputTokens} token${r.costUsd ? `，约 ${r.costUsd.toFixed(2)} USD` : ''}`).join('\n')}` : '保留期内没有用量记录。');
+        break;
+      }
       case 'capabilities': await reply(state.capabilitiesText()); break;
       case 'config': await reply(`下次任务偏好：${JSON.stringify(this.db.preferences(key))}\n\n最近协商的配置：\n${state.configText()}`); break;
       case 'questions': {

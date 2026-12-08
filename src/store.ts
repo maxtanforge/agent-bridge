@@ -23,7 +23,9 @@ export class Store {
       CREATE TABLE IF NOT EXISTS messages (id TEXT PRIMARY KEY, at INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS sessions (id TEXT PRIMARY KEY, acp TEXT NOT NULL, last_used_at INTEGER);
       CREATE TABLE IF NOT EXISTS tasks (id TEXT PRIMARY KEY, session TEXT, message TEXT, status TEXT, at INTEGER);
-      CREATE TABLE IF NOT EXISTS results (task TEXT PRIMARY KEY, text TEXT NOT NULL, delivery TEXT NOT NULL, attempts INTEGER NOT NULL DEFAULT 0);`);
+      CREATE TABLE IF NOT EXISTS results (task TEXT PRIMARY KEY, text TEXT NOT NULL, delivery TEXT NOT NULL, attempts INTEGER NOT NULL DEFAULT 0);
+      CREATE TABLE IF NOT EXISTS task_usage (task TEXT PRIMARY KEY, input_tokens INTEGER NOT NULL DEFAULT 0, cached_input INTEGER NOT NULL DEFAULT 0,
+        cached_write INTEGER NOT NULL DEFAULT 0, output_tokens INTEGER NOT NULL DEFAULT 0, context_used INTEGER, context_size INTEGER, cost_usd REAL, at INTEGER NOT NULL);`);
     this.db.exec('BEGIN IMMEDIATE');
     try {
       const now = Date.now();
@@ -52,6 +54,8 @@ export class Store {
       // 任务按最后状态变更计时，保留的任务仍需要它的去重键。
       this.db.prepare('DELETE FROM messages WHERE at<=? AND id NOT IN (SELECT message FROM tasks WHERE message IS NOT NULL)').run(expired);
       this.db.prepare('DELETE FROM session_history WHERE at<=?').run(expired);
+      // 用量行跟随任务行清理；孤儿行（任务缺失）一并删除。
+      this.db.prepare('DELETE FROM task_usage WHERE task NOT IN (SELECT id FROM tasks) OR task IN (SELECT id FROM tasks WHERE at<=?)').run(expired);
       // 绑定随保留期过期：Claude 侧转录默认同样按 30 天清理，过期绑定只会
       // 造成必然失败的恢复。历史行先行删除，显式 /resume 仍以历史为准。
       this.db.prepare('DELETE FROM sessions WHERE last_used_at IS NULL OR last_used_at<=?').run(expired);
@@ -128,6 +132,38 @@ export class Store {
   }
   taskStatus(id: string): TaskState | undefined {
     return (this.db.prepare('SELECT status FROM tasks WHERE id=?').get(id) as { status: TaskState } | undefined)?.status;
+  }
+  /** 记录一个任务的累计 token 用量与结束时的上下文占用；随任务行被保留期清理。 */
+  recordUsage(task: string, usage: { inputTokens: number; cachedInputTokens: number; cachedWriteTokens: number; outputTokens: number; contextUsed?: number; contextSize?: number; costUsd?: number }) {
+    this.db.prepare(`INSERT OR REPLACE INTO task_usage(task,input_tokens,cached_input,cached_write,output_tokens,context_used,context_size,cost_usd,at)
+      VALUES (?,?,?,?,?,?,?,?,?)`)
+      .run(task, Math.round(usage.inputTokens), Math.round(usage.cachedInputTokens), Math.round(usage.cachedWriteTokens), Math.round(usage.outputTokens),
+        usage.contextUsed ?? null, usage.contextSize ?? null, usage.costUsd ?? null, Date.now());
+  }
+  /** 本会话最近一次已记录的用量；/usage 在无实时状态时的回退来源。 */
+  lastUsage(owner: string): { inputTokens: number; cachedInputTokens: number; cachedWriteTokens: number; outputTokens: number; contextUsed?: number; contextSize?: number; costUsd?: number; at: number } | undefined {
+    const row = this.db.prepare(`SELECT u.input_tokens AS inputTokens,u.cached_input AS cachedInputTokens,u.cached_write AS cachedWriteTokens,
+      u.output_tokens AS outputTokens,u.context_used AS contextUsed,u.context_size AS contextSize,u.cost_usd AS costUsd,u.at AS at
+      FROM task_usage u JOIN tasks t ON t.id=u.task WHERE t.session=? ORDER BY u.rowid DESC LIMIT 1`).get(owner) as Record<string, unknown> | undefined;
+    if (!row) return;
+    return { inputTokens: Number(row.inputTokens), cachedInputTokens: Number(row.cachedInputTokens), cachedWriteTokens: Number(row.cachedWriteTokens),
+      outputTokens: Number(row.outputTokens), contextUsed: row.contextUsed === null ? undefined : Number(row.contextUsed),
+      contextSize: row.contextSize === null ? undefined : Number(row.contextSize), costUsd: row.costUsd === null ? undefined : Number(row.costUsd), at: Number(row.at) };
+  }
+  /** 保留期内按用户汇总的用量；会话键 JSON 的第 5 位是用户 open_id。 */
+  usageByUser(): { user: string; tasks: number; inputTokens: number; outputTokens: number; costUsd: number }[] {
+    const rows = this.db.prepare(`SELECT t.session AS session,u.input_tokens AS inputTokens,u.output_tokens AS outputTokens,u.cost_usd AS costUsd
+      FROM task_usage u JOIN tasks t ON t.id=u.task`).all() as { session: string; inputTokens: number; outputTokens: number; costUsd: number | null }[];
+    const byUser = new Map<string, { user: string; tasks: number; inputTokens: number; outputTokens: number; costUsd: number }>();
+    for (const row of rows) {
+      let user = 'unknown';
+      try { user = String(JSON.parse(row.session)?.[4] ?? 'unknown'); } catch { /* 旧格式键按 unknown 归并 */ }
+      const entry = byUser.get(user) ?? { user, tasks: 0, inputTokens: 0, outputTokens: 0, costUsd: 0 };
+      entry.tasks++; entry.inputTokens += row.inputTokens; entry.outputTokens += row.outputTokens;
+      entry.costUsd += row.costUsd ?? 0;
+      byUser.set(user, entry);
+    }
+    return [...byUser.values()].sort((a, b) => b.costUsd - a.costUsd || b.inputTokens - a.inputTokens);
   }
   /** 闲置回收运行资源，不删除上下文绑定；绑定仅随启动保留期清理，旧版无时间戳映射仍需显式恢复。 */
   session(id: string): string | undefined {

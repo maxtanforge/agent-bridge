@@ -1,5 +1,5 @@
 /** 保留命令集中解析；其他 slash 指令在 prompt 边界执行。 */
-const names = new Set(['help', 'commands', 'tools', 'plan', 'usage', 'capabilities', 'config', 'questions', 'answer', 'skip', 'steer', 'sessions', 'resume', 'mode', 'model', 'effort']);
+const names = new Set(['help', 'commands', 'tools', 'plan', 'usage', 'stats', 'capabilities', 'config', 'questions', 'answer', 'skip', 'steer', 'sessions', 'resume', 'mode', 'model', 'effort']);
 export function nativeCommand(text: string): { name: string; argument: string } | undefined {
   const match = /^\/([^\s]+)(?:\s+([\s\S]*))?$/.exec(text);
   return match && names.has(match[1]) ? { name: match[1], argument: (match[2] ?? '').trim() } : undefined;
@@ -8,6 +8,7 @@ export const NativeHelp = `默认对话：待答时直接回答，执行中普�
 显式排队：/queue <任务内容>；/queue 查看队列
 任务管理：/status /cancel /cancel <编号> /cancel all /result /result <编号> /result failed /new
 Claude 能力：/commands /tools /plan /usage /capabilities /config
+用量汇总：/usage 最近任务；/stats 管理员按用户汇总
 任务引导：/steer <补充要求>（只作用于本人正在执行的任务）
 交互回答：直接回复选项、编号或文字；“2 备注：说明”保留选项和备注；/questions 查看
 计划审批：/mode plan 下 Claude 提交计划后，回复“批准执行”或编号确认；“继续规划”继续修改

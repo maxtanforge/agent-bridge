@@ -7,7 +7,7 @@ import { PreferenceUnavailableError, SessionRestoreError } from '../src/runtime.
 import type { Inbound, Runtime, RuntimeHooks } from '../src/types.ts';
 
 const message: Inbound = { account: 'a', chat: 'c', thread: 't', user: 'u', id: 'work', text: 'work' };
-function fixture() {
+function fixture(admins: string[] = []) {
   const db = new Store(':memory:'); const sent: string[] = []; const steered: string[] = [];
   let hooks: RuntimeHooks; let finish!: () => void; let prompts = 0;
   const runtime: Runtime = { async open(_old, _text, _permission, _signal, h) {
@@ -16,7 +16,7 @@ function fixture() {
     return 'native';
   }, async prompt() { prompts++; await new Promise<void>(r => { finish = r; }); return 'end_turn'; },
   async steer(_session, text) { steered.push(text); return 'injected'; }, async cancel() { finish?.(); }, async stop() { finish?.(); } };
-  const bridge = new Bridge(db, runtime, { async send(_m, text) { sent.push(text); } }, { users: ['u', 'v'], admins: [], workspace: 'w', taskTimeout: 10000, cancelGrace: 10, queueLimit: 1 });
+  const bridge = new Bridge(db, runtime, { async send(_m, text) { sent.push(text); } }, { users: ['u', 'v', ...admins], admins, workspace: 'w', taskTimeout: 10000, cancelGrace: 10, queueLimit: 1 });
   let counter = 0;
   return { db, bridge, sent, runtime, steered, hooks: () => hooks, prompts: () => prompts,
     command: (text: string, user = 'u') => bridge.handle({ ...message, id: `cmd-${++counter}`, text, user }),
@@ -487,4 +487,36 @@ test('/sessions numbers entries and /resume accepts sequence numbers and unique 
   assert.match(f.sent.at(-1)!, /不存在/);
   await f.command('/resume 4');
   assert.match(f.sent.at(-1)!, /不存在/);
+});
+
+test('usage events accumulate into task_usage and /stats stays admin-only', async () => {
+  const f = fixture(['admin']); const running = f.bridge.handle(message);
+  try {
+    await nextTurn();
+    f.hooks().onEvent?.({ type: 'usage', usage: { inputTokens: 100, cachedInputTokens: 50, cachedWriteTokens: 10, outputTokens: 20 } });
+    f.hooks().onEvent?.({ type: 'usage', usage: { inputTokens: 30, cachedInputTokens: 0, cachedWriteTokens: 0, outputTokens: 5 } });
+    f.hooks().onEvent?.({ type: 'update', update: { sessionUpdate: 'usage_update', used: 5000, size: 100000, cost: { amount: 0.25, currency: 'USD' } } });
+    f.finish(); await running;
+    const row = f.db.lastUsage(f.bridge.key(message))!;
+    assert.equal(row.inputTokens, 130, 'usage accumulates across prompts');
+    assert.equal(row.outputTokens, 25);
+    assert.equal(row.costUsd, 0.25);
+    assert.equal(row.contextUsed, 5000);
+    await f.command('/stats', 'v');
+    assert.match(f.sent.at(-1)!, /管理员/);
+    await f.command('/stats', 'admin');
+    console.log('DEBUG admins:', JSON.stringify((f.bridge as any).options.admins), 'port admin says:', (f.bridge as any).features.ports.admin({ ...message, user: 'admin' }), 'rows:', JSON.stringify(f.db.usageByUser()));
+    assert.match(f.sent.at(-1)!, /u：/);
+  } finally { await f.close(); }
+});
+
+test('/usage falls back to the persisted record when no live state exists', async () => {
+  const f = fixture();
+  const key = f.bridge.key(message);
+  f.db.accept('usage-task', key, 'm-usage');
+  f.db.recordUsage('usage-task', { inputTokens: 123, cachedInputTokens: 4, cachedWriteTokens: 5, outputTokens: 6 });
+  await f.command('/usage');
+  assert.match(f.sent.at(-1)!, /123/);
+  assert.match(f.sent.at(-1)!, /网关账单|以网关/);
+  await f.close();
 });

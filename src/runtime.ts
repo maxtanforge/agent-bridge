@@ -361,6 +361,23 @@ export class AcpRuntime implements Runtime {
       run.update(prefix + u.content.text);
     }
   }
+  /** prompt 响应携带的累计 token 用量转成 usage 事件，供 Bridge 落库；
+   *  usage 快照缺失时回退 _meta.quota.token_count。 */
+  private emitTurnUsage(response: { usage?: Record<string, unknown>; _meta?: unknown }) {
+    const onEvent = this.run?.hooks.onEvent;
+    if (!onEvent) return;
+    const num = (v: unknown) => typeof v === 'number' && Number.isFinite(v) ? v : 0;
+    const quotaToken = (response._meta as { quota?: { token_count?: Record<string, unknown> } } | undefined)?.quota?.token_count;
+    const usage = {
+      inputTokens: num(response.usage?.input_tokens) || num(quotaToken?.inputTokens),
+      cachedInputTokens: num(response.usage?.cache_read_input_tokens) || num(quotaToken?.cachedInputTokens),
+      cachedWriteTokens: num(response.usage?.cache_creation_input_tokens) || num(quotaToken?.cachedWriteTokens),
+      outputTokens: num(response.usage?.output_tokens) || num(quotaToken?.outputTokens),
+    };
+    if (usage.inputTokens || usage.outputTokens || usage.cachedInputTokens || usage.cachedWriteTokens) {
+      onEvent({ type: 'usage', usage });
+    }
+  }
   // 30 秒只约束协议启动步骤。工具执行可能持续数小时，prompt 由 Bridge 总时限控制。
   private requestOpts(signal?: AbortSignal) {
     return { cancellationSignal: signal ? AbortSignal.any([signal, AbortSignal.timeout(30000)]) : AbortSignal.timeout(30000), stopWaitingOnCancel: true };
@@ -414,7 +431,9 @@ export class AcpRuntime implements Runtime {
     this.background = background;
     this.prompting = true;
     try {
-      const { stopReason, _meta } = await connection.agent.request('session/prompt', { sessionId, prompt });
+      const response = await connection.agent.request('session/prompt', { sessionId, prompt }) as { stopReason: string; usage?: Record<string, unknown>; _meta?: unknown };
+      const { stopReason, _meta } = response;
+      this.emitTurnUsage(response);
       if (stopReason === StopReason.EndTurn && _meta && sessionErrorCategory(_meta)) {
         // AIR reports certain provider errors as an end_turn carrying failure metadata.
         throw new ClaudeFailureError(sessionFailure(_meta));
