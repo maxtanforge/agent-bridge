@@ -28,7 +28,10 @@ test('native setup forwards scoped commands, config preferences, plan mode and M
     assert.equal(result.setup.mcpServers[0].name, 'local');
     assert.equal(result.setup._meta.claudeCode.options.maxTurns, 12);
     assert.equal(result.setup._meta.claudeCode.options.maxBudgetUsd, 3.5);
-    assert.equal(result.capabilities.elicitation, undefined);
+    // Form elicitation is advertised unconditionally so a preheated connection
+    // can serve a first task that asks questions; without onQuestion the
+    // runtime still cancels every request at arrival.
+    assert.deepEqual(result.capabilities.elicitation, { form: {} });
     assert.ok(events.some(e => e.update?.sessionUpdate === 'plan'));
   } finally {
     await rt.stop();

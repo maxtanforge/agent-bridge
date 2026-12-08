@@ -111,6 +111,8 @@ async function main() {
     };
     await channel.start(m => bridge.handle(m), { onFatal });
     startup.signal.throwIfAborted();
+    // 预热 Adapter：失败只记录，不影响服务启动；首个任务按需冷启动。
+    void runtime.preheat().catch(error => log.warn({ ...errorFacts(error), stage: 'preheat' }, 'Adapter preheat failed; the first task will start it on demand'));
     log.info({ version }, 'AgentBridge started');
   } catch (error) {
     if (closing && startup.signal.aborted) return;
