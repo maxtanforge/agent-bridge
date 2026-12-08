@@ -10,6 +10,7 @@ export const NativeHelp = `默认对话：待答时直接回答，执行中普�
 Claude 能力：/commands /tools /plan /usage /capabilities /config
 任务引导：/steer <补充要求>（只作用于本人正在执行的任务）
 交互回答：直接回复选项、编号或文字；“2 备注：说明”保留选项和备注；/questions 查看
+计划审批：/mode plan 下 Claude 提交计划后，回复“批准执行”或编号确认；“继续规划”继续修改
 多项表单：逐项回答，核对后“提交”；“修改 字段名 回答”；“跳过本项”跳过非必填项
 备用命令：/answer <问题编号> <回答或 JSON> /skip <问题编号>
 会话历史：/sessions /resume <会话编号>（仅本人当前聊天和话题）

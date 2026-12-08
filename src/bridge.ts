@@ -63,6 +63,8 @@ type Active = {
   cancellation?: Promise<void>;
   runtimeCleanup?: Promise<void>;
   inputs?: ConversationInputs;
+  /** 最近一次被拒绝的权限请求的工具标题；用于在取消文案中点名原因。 */
+  deniedTool?: string;
 };
 export class Bridge {
   db: Store; runtime: Runtime; channel: Channel; options: Options; log: DiagnosticLogger;
@@ -413,7 +415,11 @@ export class Bridge {
       timedOut = true;
       void this.cancel().catch(error => this.report(error, 'timeout-cancel', id));
     }, this.options.taskTimeout);
-    const cancellationText = () => timedOut ? '任务达到执行时限，已停止。' : '任务已取消。';
+    const cancellationText = () => {
+      if (timedOut) return '任务达到执行时限，已停止。';
+      if (a.deniedTool) return `任务已停止：Claude 请求了需要人工确认的操作（${a.deniedTool}），Bridge 不代为审批。`;
+      return '任务已取消。';
+    };
     let status: TaskReply['state'] = TaskState.Failed; let result = '任务未正常完成。';
     let featureRun: ReturnType<AgentFeatures['begin']> | undefined;
     this.log.info({ task: id, stage: TaskState.Running }, 'Task started');
@@ -437,11 +443,47 @@ export class Bridge {
         truncated ||= characters.length > TaskLimits.OutputCodePoints;
         output = characters.slice(-TaskLimits.OutputCodePoints).join('');
         feedback?.update(snapshot(), activity);
-      }, async () => {
-        if (a.cancelled || this.active !== a) return { outcome: { outcome: 'cancelled' } };
-        // bypassPermissions is established before prompt; unexpected requests must not wait on chat.
-        this.log.warn({ task: id, stage: 'unexpected-permission' }, 'Unexpected permission request in noninteractive mode');
-        return { outcome: { outcome: 'cancelled' } };
+      }, async request => {
+        if (a.cancelled || this.active !== a) return { outcome: { outcome: 'cancelled' as const } };
+        // ExitPlanMode 的审批交给本人：计划正文单独送达，选项按编号或文字回答。
+        const offered = (request.options ?? []).filter(o => o.optionId === 'exit-plan-bypass' || o.optionId === 'reject');
+        const raw = request.toolCall?.rawInput as { plan?: unknown } | undefined;
+        const contentPlan = Array.isArray(request.toolCall?.content)
+          ? (request.toolCall.content as { content?: { type?: string; text?: unknown } }[])
+            .flatMap(item => item.content?.type === 'text' && typeof item.content.text === 'string' ? [item.content.text] : [])
+            .join('\n')
+          : '';
+        const plan = typeof raw?.plan === 'string' && raw.plan.trim() ? raw.plan.trim() : contentPlan.trim();
+        if (!offered.length || !plan) {
+          // bypassPermissions 在 prompt 前已建立；仍到达的请求是不受 bypass 影响的操作
+          // （安全检查、显式 ask 规则等）。拒绝并停止任务，文案点名工具。
+          a.deniedTool = request.toolCall?.title ?? request.toolCall?.toolCallId ?? '未知工具';
+          this.log.warn({ task: id, stage: 'unexpected-permission' }, 'Unexpected permission request in noninteractive mode');
+          return { outcome: { outcome: 'cancelled' as const } };
+        }
+        const planSent = await this.send(m, `Claude 已提交执行计划：\n\n${plan}`, true);
+        if (!planSent || a.cancelled || this.active !== a) return { outcome: { outcome: 'cancelled' as const } };
+        activity = m.group ? '等待你确认计划，请 @机器人后回复；/questions 查看。' : '等待你确认计划，直接回复即可；/questions 查看。';
+        feedback?.update(snapshot(), activity);
+        const answer = await this.features.interactions.ask(this.key(m), {
+          sessionId: a.session!, message: '是否按以上计划执行？',
+          requestedSchema: { type: 'object', properties: { action: { type: 'string', oneOf: offered.map(o => ({
+            const: o.optionId, title: o.optionId === 'exit-plan-bypass' ? '批准执行' : '继续规划',
+            ...(o.optionId === 'exit-plan-bypass' ? { description: '批准后立即按计划执行' } : {}) })) } }, required: ['action'] },
+        }, a.opening.signal, (text, questionId) => this.question(m, text, questionId));
+        activity = featureRun?.state.activityText('正在回复') ?? '正在回复';
+        feedback?.update(snapshot(), activity);
+        const optionId = answer.action === 'accept' && typeof answer.content?.action === 'string' ? answer.content.action : undefined;
+        if (optionId === 'exit-plan-bypass') {
+          // 批准即意味着立即执行；把会话偏好切回执行模式（D1）。
+          try { this.db.setPreference(this.key(m), 'mode', 'bypassPermissions'); }
+          catch (error) { this.report(error, 'plan-preference', id); }
+          return { outcome: { outcome: 'selected' as const, optionId } };
+        }
+        if (optionId === 'reject') return { outcome: { outcome: 'selected' as const, optionId } };
+        // 跳过或超时：结束本轮，不替用户继续规划，避免反复请求审批。
+        void this.cancel().catch(error => this.report(error, 'plan-cancel', id));
+        return { outcome: { outcome: 'cancelled' as const } };
       }, a.opening.signal, {
         ...featureRun.hooks,
         onEvent: event => {

@@ -234,7 +234,7 @@ SQLite 不保存完整模型历史；Adapter 历史目录需另行持久化。�
 
 new/resume/load 均传入 _meta.claudeCode.options.allowDangerouslySkipPermissions=true。默认返回会话必须声明支持 bypassPermissions，并成功响应 session/set_mode(bypassPermissions)，之后才允许 prompt。用户显式 /mode plan 时要求支持并确认 plan 模式，不退回执行模式。缺少模式、设置失败或运行时切换到非请求模式时终止任务，不退回逐条手动审批。模型及 effort 按原生配置选项验证。ACP 会话和容器内 CLI 共用署名配置，关闭提交、PR 的自动署名及会话链接。Bridge 另向 Claude Code 的原生系统提示追加默认省略署名的约定，覆盖新建与恢复会话。
 
-此部署采用 Claude Code 免审批执行：白名单用户启动的任务可直接在容器用户权限下读写文件和执行命令。Bridge 不逐条代点允许；意外收到 session/request_permission 时直接 cancelled，不发送卡片或等待审批。Bridge 不提供客户端文件/终端 ACP 能力，读写和命令由 Agent 自身工具执行。cwd 不是沙箱，所有用户必须获授权访问容器可读写的资源。
+此部署采用 Claude Code 免审批执行：白名单用户启动的任务可直接在容器用户权限下读写文件和执行命令。Bridge 不逐条代点允许；意外收到 session/request_permission 时直接 cancelled，不发送卡片或等待审批，取消文案点名被拒的工具。唯一例外是计划模式：Claude 调用 ExitPlanMode 时，Bridge 把计划正文单独发到聊天，并以编号提问收集批准或继续规划；批准 exit-plan-bypass 后 Adapter 合法地切换权限模式，运行时接受这次模式更新并把会话偏好切回执行模式，跳过或超时则结束本轮任务，不代用户继续规划。Bridge 不提供客户端文件/终端 ACP 能力，读写和命令由 Agent 自身工具执行。cwd 不是沙箱，所有用户必须获授权访问容器可读写的资源。
 
 普通信息问题通过 elicitation/create 处理，不作为工具授权。每个请求绑定用户会话和请求编号，平台父消息 ID 与提问、草稿、核对摘要关联。群聊的提问、回复入口和等待提示指引用户 @机器人。平台已推送的未 @ 消息须精确关联本人问题，才进入普通回答流程。已识别的过期回复会在引导和任务接纳前被拦截，包括通常作为普通输入的 slash 指令。已明确发给机器人的保留命令和显式 `/queue` 保持优先。表单支持字段校验、选项加备注、多项修改、部分跳过和核对提交；完整 JSON 可直接提交。请求超时、取消或任务结束释放等待。
 

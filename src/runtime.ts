@@ -58,6 +58,14 @@ const BackgroundMessages = [
 /** 免审批模式 ID：会话必须声明支持且 set_mode 确认后才允许 prompt。 */
 const BypassMode = 'bypassPermissions';
 
+/** ExitPlanMode 审批选项到批准后的权限模式；批准后 Adapter 会发出对应的 current_mode_update。 */
+const ExitPlanModeTransitions: Record<string, string> = {
+  'exit-plan-bypass': 'bypassPermissions', 'exit-plan-clear-bypass': 'bypassPermissions',
+  'exit-plan-auto': 'auto', 'exit-plan-clear-auto': 'auto',
+  'exit-plan-accept-edits': 'acceptEdits', 'exit-plan-clear-accept-edits': 'acceptEdits',
+  'exit-plan-default': 'default',
+};
+
 export class SessionRestoreError extends Error {
   readonly sessionId: string;
   constructor(sessionId: string, cause?: unknown) {
@@ -81,6 +89,8 @@ export class AcpRuntime implements Runtime {
   cwd: string; entry: string; process?: ChildProcessWithoutNullStreams; connection?: ClientConnection;
   private stopping?: Promise<void>;
   private readySession?: string;
+  /** 计划审批批准后的预期模式；其 current_mode_update 不视为异常漂移。 */
+  private expectedMode?: string;
   private steering = false;
   private image = false;
   private lifetime = new AbortController();
@@ -145,7 +155,7 @@ export class AcpRuntime implements Runtime {
       }
       if (u.sessionUpdate === 'current_mode_update') {
         modeUpdate = u.currentModeId;
-        if (u.currentModeId !== requestedMode) {
+        if (u.currentModeId !== requestedMode && u.currentModeId !== this.expectedMode) {
           this.readySession = undefined;
           if (live) {
             connection.close(new Error('Permission mode changed unexpectedly'));
@@ -194,7 +204,15 @@ export class AcpRuntime implements Runtime {
         });
         return answer.action === 'accept' ? { action: 'accept' as const, content: answer.content } : { action: answer.action };
       })
-      .onRequest('session/request_permission', ({ params }) => this.connection === connection && live && this.prompting && !this.lifetime.signal.aborted && params.sessionId === activeSession ? permission(params as Parameters<Parameters<Runtime['open']>[2]>[0]) : { outcome: { outcome: 'cancelled' as const } })
+      .onRequest('session/request_permission', async ({ params }) => {
+        if (!(this.connection === connection && live && this.prompting && !this.lifetime.signal.aborted && params.sessionId === activeSession)) return { outcome: { outcome: 'cancelled' as const } };
+        const response = await permission(params as Parameters<Parameters<Runtime['open']>[2]>[0]);
+        const selected = response.outcome?.outcome === 'selected' ? response.outcome.optionId : undefined;
+        const transition = typeof selected === 'string' ? ExitPlanModeTransitions[selected] : undefined;
+        // 批准计划会合法地结束计划模式：对应的模式更新按预期接受。
+        if (transition) this.expectedMode = transition;
+        return response;
+      })
       .connect(ndJsonStream(Writable.toWeb(child.stdin), Readable.toWeb(child.stdout)));
     this.connection = connection;
     connection.signal.addEventListener('abort', () => {
@@ -357,6 +375,7 @@ export class AcpRuntime implements Runtime {
     this.lifetime.abort();
     this.steering = false;
     this.image = false;
+    this.expectedMode = undefined;
     const child = this.process;
     const connection = this.connection;
     const closeSession = this.closeSupported ? this.closeSession : undefined;
