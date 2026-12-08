@@ -109,6 +109,8 @@ export class AcpRuntime implements Runtime {
   private expectedMode?: string;
   private steering = false;
   private image = false;
+  /** Adapter 是否接受 resource 内容块（PDF 等 embeddedContext 输入）。 */
+  private embedded = false;
   private lifetime = new AbortController();
   private options: RuntimeOptions;
   private closeSession?: string;
@@ -309,6 +311,7 @@ export class AcpRuntime implements Runtime {
     if (init.protocolVersion !== PROTOCOL_VERSION) throw new Error('Unsupported ACP version');
     this.steering = (init._meta?.steering as { supported?: unknown } | undefined)?.supported === true;
     this.image = init.agentCapabilities?.promptCapabilities?.image === true;
+    this.embedded = init.agentCapabilities?.promptCapabilities?.embeddedContext === true;
     this.closeSupported = !!init.agentCapabilities?.sessionCapabilities?.close;
     this.negotiated = init;
   }
@@ -402,6 +405,7 @@ export class AcpRuntime implements Runtime {
   async prompt(sessionId: string, text: string, attachments: PromptAttachment[] = []) {
     if (!this.connection || this.readySession !== sessionId) throw new Error('Runtime not ready');
     if (attachments.some(a => a.type === 'image') && !this.image) throw new Error('Native image input unavailable');
+    if (attachments.some(a => a.type === 'resource') && !this.embedded) throw new Error('PDF attachment unavailable');
     // The Adapter may answer this prompt while Claude still has background work.
     const prompt: import('@agentclientprotocol/sdk/unstable').ContentBlock[] = [{ type: 'text', text }, ...attachments];
     const connection = this.connection;
@@ -439,6 +443,7 @@ export class AcpRuntime implements Runtime {
     if (!this.connection || this.readySession !== sessionId) throw new Error('Runtime not ready');
     if (!this.steering) throw new Error('Native steering unavailable');
     if (attachments.some(a => a.type === 'image') && !this.image) throw new Error('Native image input unavailable');
+    if (attachments.some(a => a.type === 'resource') && !this.embedded) throw new Error('PDF attachment unavailable');
     const result = await this.connection.agent.request('_session/steering', {
       sessionId, prompt: [{ type: 'text', text }, ...attachments], _meta: { steering: { idleBehavior: 'promptRequired' } },
     }, { cancellationSignal: AbortSignal.any([this.lifetime.signal, AbortSignal.timeout(30000)]), stopWaitingOnCancel: true });
@@ -458,6 +463,7 @@ export class AcpRuntime implements Runtime {
     this.lifetime.abort();
     this.steering = false;
     this.image = false;
+    this.embedded = false;
     this.expectedMode = undefined;
     this.preheated = false;
     this.clearPreheatTimer();

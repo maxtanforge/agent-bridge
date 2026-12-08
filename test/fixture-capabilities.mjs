@@ -22,7 +22,10 @@ createInterface({ input: process.stdin }).on('line', line => {
     capabilities = m.params.clientCapabilities;
     ok({
       protocolVersion: 1,
-      agentCapabilities: { loadSession: true, promptCapabilities: { image: true } },
+      agentCapabilities: { loadSession: true, promptCapabilities: {
+        image: true,
+        ...(process.env.CLAUDE_CONFIG_DIR === 'embedded' ? { embeddedContext: true } : {}),
+      } },
       _meta: { steering: { supported: process.env.CLAUDE_CONFIG_DIR !== 'unsupported' } },
     });
   }

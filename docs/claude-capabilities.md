@@ -41,7 +41,7 @@ flowchart LR
 
 ## 原生项目扩展
 
-飞书图片和文本文件既可作为新任务，也可补充本人正在执行的会话；等待表单时仍需文字回答。下载使用原消息 ID 和资源 key，图片最多 5 MiB、文本最多 256 KiB，校验图片签名与 UTF-8，不写工作区。下载后再次检查取消状态；图片需协商 image 能力。仅支持 PNG/JPEG/GIF/WebP 和 UTF-8 文本，不解析 PDF、Office、压缩包、音视频或 post 内嵌附件。已有机器人需补充 im:message:readonly 并发布权限。
+飞书图片、文本文件和 PDF 既可作为新任务，也可补充本人正在执行的会话；等待表单时仍需文字回答。下载使用原消息 ID 和资源 key，图片最多 5 MiB、文本最多 256 KiB、PDF 最多 10 MiB，校验图片签名、UTF-8 和 PDF 魔数，不写工作区。下载后再次检查取消状态；图片需协商 image 能力，PDF 需协商 embeddedContext 能力并以 resource 内容块发送，由 Adapter 转为 document 块交给 Claude。仅支持 PNG/JPEG/GIF/WebP、UTF-8 文本和 PDF，不解析 Office、压缩包、音视频或 post 内嵌附件。已有机器人需补充 im:message:readonly 并发布权限。
 
 Adapter 保留原生 `user/project/local` 设置加载来源，因此项目的 `CLAUDE.md`、`.claude/rules/`、`.claude/skills/`、`.claude/agents/`、Hooks 和已配置插件继续由 Claude 管理。Bridge 不复制这些配置，不自动安装插件，不承诺每个交互式终端命令都能在 ACP 中执行。原生命令以 `/commands` 列表为准；Bridge 保留命令优先。
 

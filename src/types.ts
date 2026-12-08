@@ -45,7 +45,9 @@ export interface TaskReply {
 }
 
 /** Bridge 对消息渠道的依赖；生产实现见 feishu.ts，测试以内联替身满足。 */
-export type PromptAttachment = { type: 'image'; data: string; mimeType: string } | { type: 'text'; text: string };
+export type PromptAttachment = { type: 'image'; data: string; mimeType: string } | { type: 'text'; text: string }
+  /** PDF 走 ACP 的 resource 内容块（base64 blob），由 Adapter 转成 document 块发给 Claude。 */
+  | { type: 'resource'; resource: { uri: string; mimeType: 'application/pdf'; blob: string } };
 export interface Channel {
   question?(message: Inbound, text: string, questionId: string, signal?: AbortSignal): Promise<string | undefined>;
   prepare?(message: Inbound, signal: AbortSignal): Promise<PromptAttachment[]>;

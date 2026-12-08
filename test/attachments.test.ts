@@ -158,3 +158,25 @@ test('known image signatures use actual content MIME and metadata cannot bypass 
   assert.equal(normalizeInbound(raw, 'app', 'bot'), undefined);
   assert.ok(normalizeInbound(event('file', { file_key: 3 }), 'app', 'bot')?.rejection);
 });
+
+const pdfInput = () => normalizeInbound(
+  event('file', { file_key: 'key', file_name: 'doc.pdf' }), 'app', 'bot')!;
+
+test('a named PDF is prepared as an embedded resource block', async () => {
+  const f = channel();
+  const pdf = Buffer.concat([Buffer.from('%PDF-1.4\n'), Buffer.from('%Ã¢Ã£ÃÏÃ hello')]);
+  mock(f, Readable.from([pdf]));
+  const [block] = await f.prepare(pdfInput(), new AbortController().signal) as Array<{ type: string; resource?: { uri: string; mimeType: string; blob: string } }>;
+  assert.equal(block.type, 'resource');
+  assert.equal(block.resource!.mimeType, 'application/pdf');
+  assert.equal(Buffer.from(block.resource!.blob, 'base64').toString('latin1'), pdf.toString('latin1'));
+  assert.match(block.resource!.uri, /doc\.pdf/);
+});
+
+test('a PDF beyond ten MiB is rejected', async () => {
+  const f = channel();
+  const stream = Readable.from([Buffer.concat([Buffer.from('%PDF-1.4\n'), Buffer.alloc(10 * 1024 * 1024 + 1, 65)])]);
+  mock(f, stream);
+  await assert.rejects(f.prepare(pdfInput(), new AbortController().signal), /10 MiB/);
+  assert.equal(stream.destroyed, true);
+});

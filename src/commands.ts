@@ -16,6 +16,6 @@ Claude 能力：/commands /tools /plan /usage /capabilities /config
 会话历史：/sessions；/resume <序号>、会话 ID 或其前缀（至少 8 位），仅本人当前聊天和话题
 执行偏好：/mode plan 或 /mode execute；/model <值>；/effort <值>；default 恢复默认
 偏好设置在本会话无执行中和排队任务时修改，下次执行生效；/config 查看运行时可选值。
-可发送 PNG/JPEG/GIF/WebP 图片（最多 5 MiB）或 UTF-8 文本附件（最多 256 KiB）。
+可发送 PNG/JPEG/GIF/WebP 图片（最多 5 MiB）、UTF-8 文本附件（最多 256 KiB）或 PDF（最多 10 MiB）。
 准备中的补充按序暂存；原生命令在下一 prompt 边界执行。任务结束回收运行资源，下次恢复上下文；闲置不清除会话。
 检查点回退及独立后台任务管理尚未启用。`;

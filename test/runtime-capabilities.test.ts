@@ -241,3 +241,33 @@ test('mode config notification remains latest after ACK', async () => {
     await rt.stop();
   }
 });
+
+const pdfBlock = { type: 'resource' as const, resource: { uri: 'file:///doc.pdf', mimeType: 'application/pdf', blob: Buffer.from('%PDF-1.4 test').toString('base64') } };
+
+test('PDF input is refused without the negotiated embeddedContext capability', async () => {
+  const rt = new AcpRuntime(process.cwd(), fixture);
+  try {
+    const s = await rt.open(undefined, () => {}, permission);
+    await assert.rejects(rt.prompt(s, 'look', [pdfBlock]), /PDF attachment unavailable/);
+    await assert.rejects(rt.steer(s, 'look', [pdfBlock]), /PDF attachment unavailable/);
+  } finally {
+    await rt.stop();
+  }
+});
+
+test('a resource attachment is forwarded as a prompt content block when negotiated', async () => {
+  const before = process.env.CLAUDE_CONFIG_DIR;
+  process.env.CLAUDE_CONFIG_DIR = 'embedded';
+  const rt = new AcpRuntime(process.cwd(), fixture);
+  try {
+    let text = '';
+    const s = await rt.open(undefined, c => text += c, permission);
+    await rt.prompt(s, 'read this', [pdfBlock]);
+    const blocks = JSON.parse(text).blocks;
+    assert.deepEqual(blocks[1], pdfBlock);
+  } finally {
+    await rt.stop();
+    if (before === undefined) delete process.env.CLAUDE_CONFIG_DIR;
+    else process.env.CLAUDE_CONFIG_DIR = before;
+  }
+});
