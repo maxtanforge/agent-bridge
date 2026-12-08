@@ -1,0 +1,41 @@
+name: Adapter drift
+
+# Bridge depends on the adapter's non-stable hooks and AIR client identity,
+# while the adapter publishes several minors a week. This job installs the
+# latest published adapter and SDK on top of this checkout and runs the full
+# suite (no model calls); a failure means upstream drift, before any deploy.
+# Nothing is committed: the upgrade lives only in the job's workspace.
+
+on:
+  schedule:
+    # 03:00 UTC daily.
+    - cron: '0 3 * * *'
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+concurrency:
+  group: adapter-drift
+  cancel-in-progress: false
+
+jobs:
+  test-latest:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '26'
+          package-manager-cache: false
+      - name: Install pnpm and dependencies
+        run: |
+          npm install --global pnpm@12.14.0
+          pnpm install --frozen-lockfile --registry=https://registry.npmjs.org
+      - name: Upgrade adapter and SDK to the latest published versions
+        run: pnpm add @agentclientprotocol/claude-agent-acp@latest @agentclientprotocol/sdk@latest --registry=https://registry.npmjs.org
+      - run: pnpm typecheck
+      - run: pnpm test

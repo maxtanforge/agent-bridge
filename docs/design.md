@@ -347,6 +347,7 @@ Agent 子进程仅获得运行所需的系统路径、临时目录、HOME/USERPR
 | CardKit 生命周期、降级、长文续发去重与 Markdown 代码围栏 | [feishu-replies.test.ts](../test/feishu-replies.test.ts)，含模拟一小时后远端拒绝流式更新的最终回传 |
 | 日志脱敏和有界等待 | [diagnostics.test.ts](../test/diagnostics.test.ts)、[timeout.test.ts](../test/timeout.test.ts) |
 | 安装的真实 Adapter 协商 | [adapter.test.ts](../test/adapter.test.ts)，不调用模型 |
+| 真实 Adapter 会话生命周期与 Bridge 依赖的能力字段 | [adapter-contract.test.ts](../test/adapter-contract.test.ts)，不调用模型；每日定时任务在最新版 Adapter/SDK 上重跑全量测试以暴露上游漂移 |
 | 实际产物启动、模块加载、配置和 Adapter 路径 | [smoke.mjs](../scripts/smoke.mjs)，不连接外部服务 |
 
 本地验证命令为 pnpm typecheck、pnpm test、pnpm build、pnpm test:bundle。上述命令已在 Windows 上验证，测试覆盖上述行为；workflow 通过 actionlint 静态检查。Linux 清理分支由受控进程组替身验证，实时验证结果以当前提交的 CI 为准。
