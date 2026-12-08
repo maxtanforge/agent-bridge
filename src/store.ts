@@ -194,12 +194,13 @@ export class Store {
   sessionHistory(owner: string): { acp: string; at: number; title: string | null }[] {
     return this.db.prepare('SELECT acp,at,title FROM session_history WHERE owner=? ORDER BY at DESC,rowid DESC LIMIT 20').all(owner) as { acp: string; at: number; title: string | null }[];
   }
-  /** 解析 /resume 的引用：完整 ID、/sessions 的序号（1 起，最新在前）或唯一前缀（至少 8 位）。
-   *  前缀歧义、越界序号和短前缀都返回 undefined。 */
+  /** 解析 /resume 的引用：完整 ID（不限列表窗口）、/sessions 的序号（1 起，最新在前）
+   *  或唯一前缀（至少 8 位）。前缀歧义、越界序号和短前缀都返回 undefined。 */
   resolveSession(owner: string, reference: string): string | undefined {
+    // 完整 ID 不受 /sessions 的 20 条窗口限制：旧列表里复制来的 ID 必须始终可用。
+    if (this.db.prepare('SELECT 1 FROM session_history WHERE owner=? AND acp=?').get(owner, reference)) return reference;
     const history = this.sessionHistory(owner);
     if (!history.length) return;
-    if (history.some(row => row.acp === reference)) return reference;
     // 列表最多 20 项，序号只占 1–2 位；更长的纯数字串按 ID 前缀解析（UUID 可能全是数字）。
     if (/^[1-9]\d{0,1}$/.test(reference)) {
       const index = Number(reference) - 1;

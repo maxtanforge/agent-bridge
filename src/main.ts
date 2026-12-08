@@ -102,7 +102,6 @@ async function main() {
       catch (error) { log.error({ ...errorFacts(error), stage: 'retention-sweep' }, 'Retention sweep failed'); }
     }, TaskLimits.RetentionSweepMs);
     retentionTimer.unref?.();
-    cleanup = async () => { clearInterval(retentionTimer); await runtime.stop(); db.close(); };
     const channel = new Feishu(c.FEISHU_APP_ID, c.FEISHU_APP_SECRET, c.FEISHU_BOT_OPEN_ID, log);
     const bridge = new Bridge(db, runtime, channel, {
       users: c.ALLOWED_USERS, admins: c.ADMIN_USERS, workspace: cwd, taskTimeout: c.TASK_TIMEOUT_MS, cancelGrace: c.CANCEL_GRACE_MS,
@@ -112,10 +111,11 @@ async function main() {
       queuePerSessionLimit: c.QUEUE_PER_SESSION_LIMIT,
       onFatal,
     }, log);
+    // 唯一的停机出口：停飞书、清任务、停扫表计时器，最后关库（不重复赋值 cleanup）。
     cleanup = async () => {
       channel.stop();
       try { await bridge.stop(); }
-      finally { db.close(); }
+      finally { clearInterval(retentionTimer); db.close(); }
     };
     await channel.start(m => bridge.handle(m), { onFatal });
     startup.signal.throwIfAborted();

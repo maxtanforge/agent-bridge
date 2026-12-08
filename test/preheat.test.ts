@@ -28,8 +28,10 @@ test('an expired prepared process is replaced transparently on the next open', a
   try {
     (rt as unknown as { preheatTtlMs: number }).preheatTtlMs = 20;
     await rt.preheat();
+    const preheatPid = rt.process!.pid;
     await new Promise(resolve => setTimeout(resolve, 120));
     const session = await rt.open(undefined, () => {}, permission);
+    assert.notEqual(rt.process!.pid, preheatPid, 'the expired process is replaced, not adopted');
     assert.ok(session);
     assert.equal(await rt.prompt(session, 'inspect'), 'end_turn');
   } finally {

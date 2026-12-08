@@ -243,3 +243,17 @@ test('task usage is recorded, owner-scoped, aggregated and swept with tasks', ()
     assert.equal(db.lastUsage(keyOf('alice')), undefined);
   } finally { db.close(); }
 });
+
+test('a full session id resumes even when it scrolled out of the /sessions window', () => {
+  const db = new Store(':memory:');
+  try {
+    for (let i = 0; i < 25; i++) db.saveSession('owner', `session-${String(i).padStart(2, '0')}-aaaa-4bbb-8ccc-000000000000`);
+    const oldest = 'session-00-aaaa-4bbb-8ccc-000000000000';
+    assert.equal(db.resolveSession('owner', oldest), oldest, 'exact ids resolve beyond the newest 20');
+    // 序号与前缀仍只在最近 20 条内解析。
+    assert.equal(db.resolveSession('owner', '21'), undefined);
+    assert.equal(db.resolveSession('owner', 'session-01'), undefined);
+    assert.equal(db.resumeSession('owner', oldest), true);
+    assert.equal(db.session('owner'), oldest);
+  } finally { db.close(); }
+});

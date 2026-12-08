@@ -168,8 +168,9 @@ export class Interactions {
       const abort = () => settle({ action: 'cancel' });
       const timer = setTimeout(() => {
         settle({ action: 'cancel' });
-        // The question is gone; a late reply to this message resolves to a tombstone and is swallowed.
-        void notify(timeoutText, id).catch(() => {});
+        // 登记超时通知的父消息关联：问题已删除，迟到回复解析到墓碑并被拦截，
+        // 不会悄悄变成新任务或当前任务的引导。
+        void this.notify(key, id, timeoutText, notify).catch(() => {});
       }, 10 * 60 * 1000); timer.unref?.();
       const settle = (answer: QuestionAnswer) => {
         if (!this.pending.delete(id)) return;

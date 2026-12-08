@@ -195,3 +195,17 @@ test('a timed-out question notifies the asker once with the timeout text', async
   await new Promise(resolve => setImmediate(resolve));
   assert.match(custom.at(-1)!, /计划确认已超时/);
 });
+
+test('the timeout notice registers a tombstone so a late reply cannot start work', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const pending = new Interactions();
+  let questionId = ''; let deliveries = 0;
+  const result = pending.ask('owner', question, undefined, async () => `notice-${++deliveries}`);
+  questionId = pending.list('owner')[0].id;
+  t.mock.timers.tick(10 * 60 * 1000);
+  assert.deepEqual(await result, { action: 'cancel' });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(pending.reference('owner', 'notice-2'), questionId, 'the timeout notice maps to the dead question');
+  assert.match(pending.reply('owner', '1', 'notice-2')!, /问题不存在、已过期/);
+  assert.equal(pending.count('owner'), 0);
+});
