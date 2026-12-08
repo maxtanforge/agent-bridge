@@ -10,6 +10,7 @@ import { Bridge } from './bridge.ts';
 import { accessSync, constants, mkdirSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { errorFacts, StartupStorageError } from './diagnostics.ts';
+import { TaskLimits } from './task.ts';
 import { dirname, join, resolve } from 'node:path';
 import { resolveFeishu, SetupError } from './bootstrap.ts';
 import { createSetupServices } from './feishu-registration.ts';
@@ -95,7 +96,13 @@ async function main() {
     } catch (error) {
       throw new StartupStorageError('database', databasePath === ':memory:' ? databasePath : resolve(databasePath), error);
     }
-    cleanup = async () => { await runtime.stop(); db.close(); };
+    // 运行期间按固定间隔重复保留期清理；失败只记录，下次间隔再试。
+    const retentionTimer = setInterval(() => {
+      try { db.sweepExpired(c.DATA_RETENTION_MS); }
+      catch (error) { log.error({ ...errorFacts(error), stage: 'retention-sweep' }, 'Retention sweep failed'); }
+    }, TaskLimits.RetentionSweepMs);
+    retentionTimer.unref?.();
+    cleanup = async () => { clearInterval(retentionTimer); await runtime.stop(); db.close(); };
     const channel = new Feishu(c.FEISHU_APP_ID, c.FEISHU_APP_SECRET, c.FEISHU_BOT_OPEN_ID, log);
     const bridge = new Bridge(db, runtime, channel, {
       users: c.ALLOWED_USERS, admins: c.ADMIN_USERS, workspace: cwd, taskTimeout: c.TASK_TIMEOUT_MS, cancelGrace: c.CANCEL_GRACE_MS,

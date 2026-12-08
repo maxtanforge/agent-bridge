@@ -196,3 +196,26 @@ test('retention also removes result rows whose task row is already gone', () => 
     } finally { db.close(); }
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
+
+test('a running instance sweeps expired rows without waiting for a restart', () => {
+  const db = new Store(':memory:', 30 * day);
+  try {
+    db.accept('recent-task', 'session', 'recent-message');
+    db.complete('recent-task', TaskState.Completed, 'recent result');
+    db.saveSession('session', 'acp-recent');
+    const expired = Date.now() - 31 * day;
+    db.db.prepare('INSERT INTO messages VALUES (?,?)').run('old-message', expired);
+    db.db.prepare('INSERT INTO tasks VALUES (?,?,?,?,?)').run('old-task', 'old-session', 'old-message', TaskState.Completed, expired);
+    db.db.prepare('INSERT INTO results(task,text,delivery) VALUES (?,?,?)').run('old-task', 'old result', 'pending');
+    db.db.prepare('INSERT INTO session_history(owner,acp,at) VALUES (?,?,?)').run('old-session', 'acp-old', expired);
+    db.db.prepare('INSERT INTO sessions(id,acp,last_used_at) VALUES (?,?,?)').run('old-session', 'acp-old', expired);
+    db.sweepExpired(30 * day);
+    assert.equal(db.db.prepare('SELECT count(*) AS n FROM tasks').get()!.n, 1);
+    assert.equal(db.db.prepare('SELECT count(*) AS n FROM results').get()!.n, 1);
+    assert.equal(db.db.prepare('SELECT count(*) AS n FROM messages').get()!.n, 1);
+    assert.equal(db.db.prepare('SELECT count(*) AS n FROM session_history').get()!.n, 1);
+    assert.equal(db.db.prepare('SELECT count(*) AS n FROM sessions').get()!.n, 1);
+    // 保留期内的任务行连带保留其去重键。
+    assert.ok(db.db.prepare('SELECT 1 FROM messages WHERE id=?').get('recent-message'));
+  } finally { db.close(); }
+});

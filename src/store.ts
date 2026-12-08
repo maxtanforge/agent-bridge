@@ -39,8 +39,12 @@ export class Store {
       this.db.exec('COMMIT');
     } catch (error) { this.db.exec('ROLLBACK'); throw error; }
     // 中断标记先刷新 at，随后的按期清理不会删除刚被标记的等待项。
-    // tasks/results 以最后一次状态变更时间为准；results 不含时间列，随任务行或孤儿清理。
-    const expired = Date.now() - retentionMs;
+    this.sweepExpired(retentionMs);
+  }
+  /** 按保留期清理过期行：构造时执行一次，运行期间由入口的定时器重复调用。
+   *  tasks/results 以最后一次状态变更时间为准；results 不含时间列，随任务行或孤儿清理。 */
+  sweepExpired(retentionMs: number = DefaultDataRetentionMs, now: number = Date.now()) {
+    const expired = now - retentionMs;
     this.db.exec('BEGIN IMMEDIATE');
     try {
       this.db.prepare('DELETE FROM results WHERE task NOT IN (SELECT id FROM tasks) OR task IN (SELECT id FROM tasks WHERE at<=?)').run(expired);

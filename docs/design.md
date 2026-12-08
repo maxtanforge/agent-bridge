@@ -226,7 +226,7 @@ tasks 使用 queued/running/completed/failed/cancelled/interrupted。启动在�
 
 /result 按会话键和结果写入顺序查询最近已保存结果，可能是当前运行任务之前的结果；取消较晚提交的排队任务不会遮住随后完成的当前任务答案。带任务编号时按同一会话键精确查找；failed 按写入顺序查找投递失败的结果。每次完整结果投递结束后 attempts 加一，含用户重取。任一次投递成功即保留 sent 状态。回复正文与任务终态同事务保存（会话恢复附注仅用于本次任务投递）；若数据库不可写，则记录错误并尽力发送，不能保证结果持久化。
 
-SQLite 不保存完整模型历史；Adapter 历史目录需另行持久化。启动标记中断后按 DATA_RETENTION_MS（默认三十天）清理 messages、tasks、results、session_history 和 sessions 中的过期绑定（无时间戳绑定一并删除）；tasks/results 按最后状态变更计时，保留任务的去重键一并保留。清理仅保留 session_preferences；未过期的当前会话映射由 /new 显式解除。去重键清理后再次送达的旧事件可能重新接纳。
+SQLite 不保存完整模型历史；Adapter 历史目录需另行持久化。启动标记中断后按 DATA_RETENTION_MS（默认三十天）清理 messages、tasks、results、session_history 和 sessions 中的过期绑定（无时间戳绑定一并删除）；tasks/results 按最后状态变更计时，保留任务的去重键一并保留。运行期间按固定间隔（24 小时）重复同一次清理，失败只记录日志。清理仅保留 session_preferences；未过期的当前会话映射由 /new 显式解除。去重键清理后再次送达的旧事件可能重新接纳。
 
 无时间戳旧会话在升级时迁移到 session_history（历史保留期从迁移时间起算）并解除旧映射；这些会话需通过 /resume 显式选择，过期后从历史中清理。
 

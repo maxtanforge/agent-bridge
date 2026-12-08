@@ -94,6 +94,7 @@ export const TaskLimits = {
   SessionIdleTimeoutMs: 4 * 60 * 60 * 1000,
   MaxQueuedTasks: 20,
   MaxQueuedTasksPerSession: 5,
+  RetentionSweepMs: 24 * 60 * 60 * 1000,
 } as const;
 
 /** 仅展示实际经过时间，不从文字输出频率推断工具是否卡住。 */
