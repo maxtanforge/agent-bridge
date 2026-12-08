@@ -47,6 +47,7 @@ const fields = z.object({
   DATA_RETENTION_MS: z.coerce.number().int().min(24 * 60 * 60 * 1000).max(365 * 24 * 60 * 60 * 1000).default(DefaultDataRetentionMs),
   TASK_TIMEOUT_MS: z.coerce.number().int().min(1000).max(TaskLimits.MaxTimeoutMs).default(TaskLimits.DefaultTimeoutMs),
   CANCEL_GRACE_MS: z.coerce.number().int().min(100).max(30000).default(5000),
+  QUEUE_PER_SESSION_LIMIT: z.coerce.number().int().min(1).max(TaskLimits.MaxQueuedTasks).default(TaskLimits.MaxQueuedTasksPerSession),
 });
 
 export const configSchema = z.preprocess(applyPathDefaults, fields);

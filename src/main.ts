@@ -102,6 +102,7 @@ async function main() {
       replyMode: c.TASK_REPLY_MODE,
       backgroundNoticeMs: c.TASK_BACKGROUND_NOTICE_MS,
       sessionIdleMs: c.SESSION_IDLE_TIMEOUT_MS,
+      queuePerSessionLimit: c.QUEUE_PER_SESSION_LIMIT,
       onFatal,
     }, log);
     cleanup = async () => {

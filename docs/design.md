@@ -291,6 +291,7 @@ CardKit 创建或正文更新失败，或卡片引用发送被 API 明确永久�
 | SESSION_IDLE_TIMEOUT_MS | 默认 14400000（4 小时）；范围 60000–604800000；全局空闲资源清理兜底，ACP v1 任务结束即回收进程，保留会话绑定，Compose 显式映射 |
 | CLAUDE_RUNTIME_CONFIG | 可选 JSON 文件路径，支持 mcpServers/maxTurns/maxBudgetUsd；相对工作区解析，Compose 显式映射；不回显凭据 |
 | CANCEL_GRACE_MS | 默认 5,000；范围 100–30,000；两份 Compose 显式透传 |
+| QUEUE_PER_SESSION_LIMIT | 单会话等待队列上限，默认 5；范围 1–20；超出时本条不接收且消费去重键；两份 Compose 显式映射 |
 | ANTHROPIC_BASE_URL | 选填 HTTP(S) 网关基址。缺失或为空白时交由 Claude 解析路由，非空但格式错误时拒绝启动 |
 | ANTHROPIC_AUTH_TOKEN / ANTHROPIC_API_KEY | Bridge 不校验是否设置；按网关选择 Bearer 或 x-api-key 凭证 |
 | ANTHROPIC_MODEL | Bridge 不校验是否设置；部署时填写网关可用的主模型 ID |

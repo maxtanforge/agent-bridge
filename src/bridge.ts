@@ -31,6 +31,8 @@ type Options = {
   deliveryTimeout?: number;
   /** 全局等待队列容量；不包括正在执行的任务。 */
   queueLimit?: number;
+  /** 单会话（同一会话键）的等待队列上限；防止一个会话占满全局队列。 */
+  queuePerSessionLimit?: number;
   /** 默认 stream 展示 ACP 活动和正文；auto 仅长任务通知；background 总是先回执。 */
   replyMode?: 'auto' | 'background' | 'stream';
   /** stream 无可见反馈时的兜底 / auto 后台通知延迟。 */
@@ -312,6 +314,12 @@ export class Bridge {
       return;
     }
     if (this.active || this.queue.length) {
+      const sessionQueued = this.queue.filter(entry => this.key(entry.message) === key).length;
+      if (sessionQueued >= (this.options.queuePerSessionLimit ?? TaskLimits.MaxQueuedTasksPerSession)) {
+        try { if (!this.db.claim(messageKey)) return; } catch (error) { this.report(error, 'claim'); return; }
+        await this.send(m, `本会话已有 ${sessionQueued} 项排队任务，达到单个会话上限，本条未接收。请等待完成，或用 /queue 和 /cancel 取消不需要的排队任务后重新发送。`);
+        return;
+      }
       if (this.queue.length >= (this.options.queueLimit ?? TaskLimits.MaxQueuedTasks)) {
         try { if (!this.db.claim(messageKey)) return; } catch (error) { this.report(error, 'claim'); return; }
         await this.send(m, '等待队列已满，本条消息未接收。请用 /queue 查看、取消不需要的排队任务后重新发送。'); return;
