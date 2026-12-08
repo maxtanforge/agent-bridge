@@ -264,10 +264,19 @@ export class Bridge {
       if (m.text === ChatCommand.Queue) { await this.send(m, this.queueText(m)); return; }
       if (/^\/cancel\s/.test(m.text)) {
         const target = m.text.slice(ChatCommand.Cancel.length).trim();
+        // 短编号解析为完整任务 ID；解析不到时保持原样走匹配失败的提示。
+        const resolved = this.db.resolveTaskId(this.key(m), target) ?? target;
         const active = this.active;
-        if (active?.id === target && this.canManage(m, active.message)) await this.cancel();
-        else await this.cancelQueued(m, target);
+        if (active?.id === resolved && this.canManage(m, active.message)) await this.cancel();
+        else await this.cancelQueued(m, resolved);
         return;
+      }
+      if (m.text === '/retry' || /^\/retry\s/.test(m.text)) {
+        const reference = m.text.slice('/retry'.length).trim();
+        if (!reference) { await this.send(m, '用法：/retry <任务编号>（/tasks 查看）。把原任务内容作为新任务重新执行，仅限失败任务。'); return; }
+        const found = this.db.taskForRetry(this.key(m), reference);
+        if (!found) { await this.send(m, '任务不存在、编号不唯一或不是失败任务；/tasks 查看可重试的记录。'); return; }
+        return this.submit({ ...m, id: `retry-${randomUUID()}`, text: found.prompt });
       }
       if (m.text === ChatCommand.Cancel) {
         const a = this.active;
@@ -314,6 +323,14 @@ export class Bridge {
       catch (error) { this.report(error, 'automatic-steering'); await this.send(m, '引导未确认，本条未自动重试或入队；请查看 /status。'); }
       return;
     }
+    return this.submit(m);
+  }
+  /** 显式任务接纳（普通输入与 /retry 共用）：忙时入队，空闲立即执行。
+   *  去重与任务创建同事务落库；此后到 active 赋值之间无 await，
+   *  同步 SQLite 保证事件循环不交错，单任务互斥因此成立。 */
+  private async submit(m: Inbound) {
+    const key = this.key(m);
+    const messageKey = JSON.stringify(['feishu', m.account, m.id]);
     if (this.active || this.queue.length) {
       const sessionQueued = this.queue.filter(entry => this.key(entry.message) === key).length;
       if (sessionQueued >= (this.options.queuePerSessionLimit ?? TaskLimits.MaxQueuedTasksPerSession)) {
@@ -326,7 +343,7 @@ export class Bridge {
         await this.send(m, '等待队列已满，本条消息未接收。请用 /queue 查看、取消不需要的排队任务后重新发送。'); return;
       }
       const id = randomUUID();
-      try { if (!this.db.accept(id, this.key(m), messageKey, TaskState.Queued)) return; }
+      try { if (!this.db.accept(id, key, messageKey, TaskState.Queued, m.text)) return; }
       catch (error) { this.report(error, 'enqueue', id); await this.send(m, '任务未加入队列，请稍后重新发送。'); return; }
       const ahead = this.queue.length + (this.active ? 1 : 0);
       const message = { ...m };
@@ -335,10 +352,8 @@ export class Bridge {
       this.queue.push({ id, message, acknowledgement });
       await acknowledgement; return;
     }
-    // ── 接纳新任务：去重与 running 任务同事务落库；此后到 active 赋值之间无 await，
-    //    同步 SQLite 保证事件循环不交错，单任务互斥因此成立 ──
     const id = randomUUID();
-    try { if (!this.db.accept(id, this.key(m), messageKey)) return; }
+    try { if (!this.db.accept(id, key, messageKey, TaskState.Running, m.text)) return; }
     catch (error) { this.report(error, 'accept-task', id); await this.send(m, '任务未创建，请稍后重新发送。'); return; }
     return this.execute(m, id);
   }

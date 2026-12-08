@@ -557,3 +557,28 @@ test('/bg lists and stops background tasks for the running task only', async () 
     assert.match(f.sent.at(-1)!, /没有正在执行的任务/);
   } finally { await f.close(); }
 });
+
+test('/tasks lists recent tasks and /retry reruns a failed prompt as a new task', async () => {
+  const f = fixture(); const seen: string[] = [];
+  const open = f.runtime.open;
+  f.runtime.open = async (old, _u, _p, _s, h) => { const s = await open(old, _u, _p, _s, h); seen.push(s); return s; };
+  try {
+    // 第一次任务失败，留下可重试的记录。
+    f.runtime.prompt = async () => 'refusal';
+    await f.bridge.handle({ ...message, id: 'run-1', text: '帮我发布' });
+    await f.command('/tasks');
+    assert.match(f.sent.at(-1)!, /帮我发布/);
+    assert.match(f.sent.at(-1)!, /失败/);
+    const shortId = /([0-9a-f]{8})/.exec(f.sent.at(-1)!)?.[1];
+    assert.ok(shortId, 'the listing shows a short id');
+    // 用短编号重试：新任务携带原 prompt；空闲时直接执行，结果即回执。
+    const prompts: string[] = [];
+    f.runtime.prompt = async (_s, text) => { prompts.push(text); return 'end_turn'; };
+    await f.command(`/retry ${shortId}`);
+    assert.deepEqual(prompts, ['帮我发布']);
+    await new Promise(r => setTimeout(r, 20));
+    // 原任务仍是失败状态：可以再次重试；完成态的拒绝在 Store 层覆盖。
+    await f.command(`/retry ${shortId}`);
+    assert.deepEqual(prompts, ['帮我发布', '帮我发布']);
+  } finally { await f.close(); }
+});

@@ -75,6 +75,14 @@ export class AgentFeatures {
       }
       case 'capabilities': await reply(state.capabilitiesText()); break;
       case 'config': await reply(`下次任务偏好：${JSON.stringify(this.db.preferences(key))}\n\n最近协商的配置：\n${state.configText()}`); break;
+      case 'tasks': {
+        const limit = Math.min(Math.max(Number(argument) || 10, 1), 50);
+        const rows = this.db.taskHistory(key, limit);
+        const label: Record<string, string> = { queued: '排队中', running: '执行中', completed: '已完成', failed: '失败', cancelled: '已取消', interrupted: '已中断' };
+        await reply(rows.length ? rows.map(r => `${r.id.slice(0, 8)}　${label[r.status] ?? r.status}　${r.at ? new Date(r.at).toLocaleString('zh-CN') : ''}\n${(r.prompt ?? '').split('\n')[0].slice(0, 80)}`).join('\n\n')
+          + '\n\n/retry <编号> 重试失败任务；/result <编号> 取回结果。' : '当前会话没有任务记录。');
+        break;
+      }
       case 'questions': {
         const items = this.interactions.list(key);
         if (!items.length) await reply('当前没有等待回答的问题。');

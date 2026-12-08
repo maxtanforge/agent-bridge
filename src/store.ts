@@ -110,21 +110,26 @@ export class Store {
       this.db.exec('ALTER TABLE tasks ADD COLUMN progress TEXT');
       this.db.exec('PRAGMA user_version=2');
     }
+    if (version() < 3) {
+      // 任务原文：/tasks 预览与 /retry 需要；随任务行按保留期清理。
+      this.db.exec('ALTER TABLE tasks ADD COLUMN prompt TEXT');
+      this.db.exec('PRAGMA user_version=3');
+    }
   }
   /** 消息去重；首次见到该消息 id 返回 true，重复事件返回 false。 */
   claim(id: string): boolean {
     return this.db.prepare('INSERT OR IGNORE INTO messages VALUES (?,?)').run(id, Date.now()).changes === 1;
   }
   /** 插入 running 或 queued 任务行；运行入口经 accept 的事务调用。 */
-  task(id: string, session: string, message: string, status: typeof TaskState.Running | typeof TaskState.Queued = TaskState.Running) {
-    this.db.prepare('INSERT INTO tasks (id,session,message,status,at) VALUES (?,?,?,?,?)').run(id, session, message, status, Date.now());
+  task(id: string, session: string, message: string, status: typeof TaskState.Running | typeof TaskState.Queued = TaskState.Running, prompt?: string) {
+    this.db.prepare('INSERT INTO tasks (id,session,message,status,at,prompt) VALUES (?,?,?,?,?,?)').run(id, session, message, status, Date.now(), prompt ?? null);
   }
   /** 去重与任务创建同事务；失败整体回滚，允许同一消息稍后重试。 */
-  accept(id: string, session: string, message: string, status: typeof TaskState.Running | typeof TaskState.Queued = TaskState.Running): boolean {
+  accept(id: string, session: string, message: string, status: typeof TaskState.Running | typeof TaskState.Queued = TaskState.Running, prompt?: string): boolean {
     this.db.exec('BEGIN IMMEDIATE');
     try {
       const claimed = this.claim(message);
-      if (claimed) this.task(id, session, message, status);
+      if (claimed) this.task(id, session, message, status, prompt);
       this.db.exec('COMMIT');
       return claimed;
     } catch (error) { this.db.exec('ROLLBACK'); throw error; }
@@ -154,9 +159,31 @@ export class Store {
       WHERE t.session=? AND (? IS NULL OR r.delivery=?) ORDER BY r.rowid DESC LIMIT 1`)
       .get(session, delivery ?? null, delivery ?? null) as ResultRow | undefined;
   }
-  resultForTask(session: string, id: string): ResultRow | undefined {
+  resultForTask(session: string, reference: string): ResultRow | undefined {
+    const id = this.resolveTaskId(session, reference);
+    if (!id) return;
     return this.db.prepare(`SELECT r.task,r.text,r.delivery FROM results r JOIN tasks t ON t.id=r.task
       WHERE t.session=? AND r.task=?`).get(session, id) as ResultRow | undefined;
+  }
+  /** 解析本会话内的任务引用：完整 ID 或唯一前缀（至少 4 位，大小写不敏感）。
+   *  歧义与过短引用返回 undefined。 */
+  resolveTaskId(session: string, reference: string): string | undefined {
+    if (this.db.prepare('SELECT 1 FROM tasks WHERE id=? AND session=?').get(reference, session)) return reference;
+    if (reference.length < 4) return;
+    const rows = this.db.prepare("SELECT id FROM tasks WHERE session=? AND id LIKE ? || '%'").all(session, reference) as { id: string }[];
+    return rows.length === 1 ? rows[0].id : undefined;
+  }
+  /** 解析可重试的任务：仅限已保存原文的失败任务。 */
+  taskForRetry(session: string, reference: string): { id: string; prompt: string } | undefined {
+    const id = this.resolveTaskId(session, reference);
+    if (!id) return;
+    const row = this.db.prepare('SELECT prompt,status FROM tasks WHERE id=? AND session=?').get(id, session) as { prompt: string | null; status: TaskState } | undefined;
+    if (row?.status !== TaskState.Failed || !row.prompt) return;
+    return { id, prompt: row.prompt };
+  }
+  /** 本会话最近的任务记录（短编号、状态、时间与原文首行）；/tasks 的数据源。 */
+  taskHistory(session: string, limit = 10): { id: string; status: TaskState; at: number | null; prompt: string | null }[] {
+    return this.db.prepare('SELECT id,status,at,prompt FROM tasks WHERE session=? ORDER BY rowid DESC LIMIT ?').all(session, limit) as { id: string; status: TaskState; at: number | null; prompt: string | null }[];
   }
   finish(id: string, status: TaskTerminalState) {
     this.db.prepare('UPDATE tasks SET status=?,at=? WHERE id=?').run(status, Date.now(), id);

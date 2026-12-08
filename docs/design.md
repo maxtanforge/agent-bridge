@@ -182,7 +182,7 @@ flowchart TD
 
 ### 命令路由
 
-命令的完整列表与用户可见行为以[命令](usage.md#命令)为准，本节只说明调度语义。Bridge 保留命令在普通任务接纳前由 `commands.ts` 统一识别并分流：任务、队列、结果和状态类命令不进入模型；管理查询、`/answer`、`/skip` 和引导不占队列容量，队列满时仍可执行；`/new` 立即检查当前会话，存在未完成任务时拒绝；未识别的 slash 输入按普通输入路由，精确回复本人提问时则交给表单处理；/queue <内容> 提交独立任务，内容不再按管理命令执行。原生能力命令由 `agent-features.ts` 在能力协商后校验和转换，不创建第二套队列。
+命令的完整列表与用户可见行为以[命令](usage.md#命令)为准，本节只说明调度语义。Bridge 保留命令在普通任务接纳前由 `commands.ts` 统一识别并分流：任务、队列、结果、状态、任务历史（/tasks）、重试（/retry）和后台任务（/bg）类命令不进入模型；管理查询、`/answer`、`/skip` 和引导不占队列容量，队列满时仍可执行；`/new` 立即检查当前会话，存在未完成任务时拒绝；`/retry` 把已保存原文的失败任务作为新任务重新接纳（忙时按显式入队处理），普通输入与重试共用同一条接纳路径；未识别的 slash 输入按普通输入路由，精确回复本人提问时则交给表单处理；/queue <内容> 提交独立任务，内容不再按管理命令执行。`/result`、`/cancel` 和 `/retry` 接受完整任务编号或会话内唯一的至少 4 位前缀，歧义时拒绝。原生能力命令由 `agent-features.ts` 在能力协商后校验和转换，不创建第二套队列。
 
 状态查询的可见范围和无任务时的回复见[命令](usage.md#命令)。最近输出仅统计非空的 agent_message_chunk 文本，不代表工具心跳，不据此推断停滞或完成百分比。
 
@@ -219,7 +219,7 @@ SQLite 开启 WAL，busy_timeout 为 5 秒。使用 CREATE TABLE IF NOT EXISTS �
 | sessions | 会话键到 ACP session ID 的映射及 last_used_at 活动时间；闲置不删除绑定，启动清理随保留期删除过期与无时间戳绑定 |
 | session_history | Bridge 创建或恢复过的会话 ID、所属会话键和最近使用时间；只在所属用户/聊天/话题内列出 |
 | session_preferences | 会话键对应的 model、effort、mode 偏好，运行时验证支持后生效 |
-| tasks | 任务 ID、会话键、消息去重键、状态、时间和执行进度快照（最近 10 个工具与至多 20 个改动文件，节流 1 秒写入，随任务行清理）；新建进入 running 或 queued |
+| tasks | 任务 ID、会话键、消息去重键、状态、时间、执行进度快照（最近 10 个工具与至多 20 个改动文件，节流 1 秒写入）和任务原文 prompt（/tasks 预览与 /retry 使用，随任务行按保留期清理）；新建进入 running 或 queued |
 | results | 任务 ID、最终发送文本、pending/sent/failed 投递状态、投递轮次数 attempts |
 
 tasks 使用 queued/running/completed/failed/cancelled/interrupted。启动在同一事务内将遗留 queued/running 任务改为 interrupted，刷新 at 并为缺少结果的任务保存中断通知。running 通知引用该任务最后写入的进度快照（中断前最近操作与已改动文件），queued 通知说明任务未执行。中断通知和遗留 pending 结果的投递状态均标记为 failed，供 /result failed 取回。启动时不自动重放任务或补发结果。正常停止时先从内存移走全部等待项并同步记录 interrupted 结果，再尽力发送通知。取消排队任务保存 cancelled 结果。

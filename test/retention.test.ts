@@ -269,7 +269,7 @@ test('a v1 database gains the progress column without losing rows', () => {
     legacy.close();
     const db = new Store(path);
     try {
-      assert.equal(db.db.prepare('PRAGMA user_version').get()!.user_version, 2);
+      assert.equal(db.db.prepare('PRAGMA user_version').get()!.user_version, 3);
       assert.ok(db.db.prepare('PRAGMA table_info(tasks)').all().some((c: { name: string }) => c.name === 'progress'));
       assert.equal(db.taskStatus('kept'), TaskState.Completed);
     } finally { db.close(); }
@@ -293,4 +293,27 @@ test('task progress is stored while running and quoted in the restart interrupti
       assert.match(text, /src\/runtime\.ts/);
     } finally { db.close(); }
   } finally { rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }); }
+});
+
+test('task prompts are stored and references resolve to failed tasks for retry', () => {
+  const db = new Store(':memory:');
+  try {
+    db.accept('11111111-aaaa-4bbb-8ccc-000000000001', 'owner', 'm1', TaskState.Running, '重试我');
+    db.complete('11111111-aaaa-4bbb-8ccc-000000000001', TaskState.Failed, 'boom');
+    db.accept('22222222-aaaa-4bbb-8ccc-000000000002', 'owner', 'm2', TaskState.Running, '成功任务');
+    db.complete('22222222-aaaa-4bbb-8ccc-000000000002', TaskState.Completed, 'done');
+    const row = db.db.prepare('SELECT prompt FROM tasks WHERE id=?').get('11111111-aaaa-4bbb-8ccc-000000000001') as { prompt: string };
+    assert.equal(row.prompt, '重试我');
+    assert.deepEqual(db.taskForRetry('owner', '11111111'), { id: '11111111-aaaa-4bbb-8ccc-000000000001', prompt: '重试我' });
+    assert.equal(db.taskForRetry('owner', '22222222'), undefined, 'completed tasks are not retryable');
+    assert.equal(db.taskForRetry('other-owner', '11111111'), undefined, 'retry stays owner-scoped');
+    assert.equal(db.taskForRetry('owner', '11'), undefined, 'short prefixes below four characters are refused');
+    assert.equal(db.taskForRetry('owner', 'missing0'), undefined);
+    assert.equal(db.resolveTaskId('owner', '11111111-aaaa-4bbb-8ccc-000000000001'), '11111111-aaaa-4bbb-8ccc-000000000001');
+    const history = db.taskHistory('owner');
+    assert.equal(history.length, 2);
+    assert.equal(history[0].prompt, '成功任务');
+    // /result 的短编号解析。
+    assert.equal(db.resultForTask('owner', '11111111')?.task, '11111111-aaaa-4bbb-8ccc-000000000001');
+  } finally { db.close(); }
 });
