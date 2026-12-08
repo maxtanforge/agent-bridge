@@ -7,12 +7,15 @@ export const object = (value: unknown): Record<string, unknown> => value !== nul
 const text = (value: unknown, max = 240) => typeof value === 'string' ? Array.from(value).slice(0, max).join('') : '';
 const list = (value: unknown): unknown[] => Array.isArray(value) ? value : [];
 type Tool = { title: string; status: string; files: Set<string> };
+type AsyncTask = { title: string; state: string; canStop: boolean };
 const activeTool = (tool: Tool) => tool.status === 'pending' || tool.status === 'in_progress';
+const AsyncTaskLabel: Record<string, string> = { running: '运行中', paused: '已暂停', completed: '已完成', failed: '失败', stopped: '已停止' };
 
 export class AgentState {
   private readonly workspace?: string;
   constructor(workspace?: string) { this.workspace = workspace; }
   tools = new Map<string, Tool>();
+  private asyncTasks = new Map<string, AsyncTask>();
   title?: string;
   private diffFiles = new Set<string>();
   private commands: { name: string; description: string }[] = [];
@@ -26,7 +29,15 @@ export class AgentState {
   apply(event: RuntimeEvent) {
     if (event.type === 'capabilities') { this.capabilities = { steering: event.steering, image: event.image }; return; }
     if (event.type === 'config') { this.config(event.options); return; }
-    if (event.type === 'background') { this.background = event.activity; return; }
+    if (event.type === 'background') {
+      this.background = event.activity;
+      // SDK schema 尚不认识 async_task_* 更新；/bg 的列表从原始 SDK 消息投影的
+      // background 事件取 id 与状态，async_task_* 到达时再叠加。
+      for (const item of event.activity.items) {
+        if (item.id) this.asyncTasks.set(item.id, { title: item.title, state: item.status, canStop: item.canStop !== false });
+      }
+      return;
+    }
     if (event.type === 'usage') return;
     const u = event.update;
     switch (u.sessionUpdate) {
@@ -69,6 +80,17 @@ export class AgentState {
         }
         break;
       }
+      case 'async_task_spawned': {
+        const id = text(u.asyncTaskId, 200);
+        if (id) this.asyncTasks.set(id, { title: text(u.description, 120) || text(u.name, 120) || '后台任务', state: 'running', canStop: u.canStop !== false });
+        break;
+      }
+      case 'async_task_state_update': {
+        const task = this.asyncTasks.get(text(u.asyncTaskId, 200));
+        if (task) task.state = text(u.state, 40) || task.state;
+        break;
+      }
+      case 'async_task_progress': break;
       case 'usage_update': {
         if (typeof u.used !== 'number' || typeof u.size !== 'number' || !Number.isFinite(u.used) || !Number.isFinite(u.size)) return;
         const cost = object(u.cost);
@@ -91,6 +113,10 @@ export class AgentState {
   /** 有界的执行进度投影：最近 10 个工具与至多 20 个改动文件；供进度快照落库。 */
   progressSnapshot(): { tools: { title: string; status: string }[]; files: string[] } {
     return { tools: [...this.tools.values()].slice(-10).map(t => ({ title: t.title, status: t.status })), files: [...this.diffFiles].slice(0, 20) };
+  }
+  /** 当前会话已报告的后台任务，按报告顺序；/bg 的列表与停止目标。 */
+  backgroundTasks(): { id: string; title: string; state: string; canStop: boolean }[] {
+    return [...this.asyncTasks].map(([id, task]) => ({ id, ...task, state: AsyncTaskLabel[task.state] ?? task.state }));
   }
   private config(values: unknown[]) {
     this.rawConfig = values.slice(0, 30).map(object);

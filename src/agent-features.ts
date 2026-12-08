@@ -89,6 +89,28 @@ export class AgentFeatures {
         break;
       }
       case 'skip': await reply(this.interactions.skip(key, argument)); break;
+      case 'bg': {
+        const run = this.current;
+        const session = run && run.executing && run.key === key ? run.session : undefined;
+        const tasks = session ? state.backgroundTasks() : [];
+        if (!tasks.length) { await reply(session ? '当前任务没有已报告的后台任务。' : '当前没有正在执行的任务。'); break; }
+        if (!argument) {
+          await reply(tasks.map((t, index) => `${index + 1}. ${t.title}：${t.state}${t.canStop ? '' : '（不可单独停止）'}`).join('\n')
+            + '\n\n/bg stop <编号> 单独停止一个后台任务；/cancel 停止整个任务。');
+          break;
+        }
+        const stop = /^stop\s+(\d+)$/.exec(argument);
+        if (!stop) { await reply('用法：/bg 查看后台任务；/bg stop <编号>。'); break; }
+        const target = tasks[Number(stop[1]) - 1];
+        if (!target) { await reply('编号不存在；/bg 查看当前列表。'); break; }
+        if (!target.canStop) { await reply('该任务不支持单独停止；/cancel 停止整个任务。'); break; }
+        if (!session || !this.runtime.stopAsyncTask) { await reply('当前运行时不支持单独停止后台任务。'); break; }
+        try {
+          const stopped = await this.runtime.stopAsyncTask(session, target.id);
+          await reply(stopped ? '已请求停止该后台任务；结果会在任务收尾时汇总。' : '停止未生效，任务可能已经结束。');
+        } catch { await reply('停止请求未确认，请查看 /bg 与 /status。'); }
+        break;
+      }
       case 'steer': {
         if (!argument) { await reply('用法：/steer <补充要求>'); break; }
         await this.ports.steer({ ...m, text: argument });

@@ -65,7 +65,7 @@ export interface Channel {
 
 /** Bridge 对 ACP 运行时的依赖；生产实现见 runtime.ts，测试以替身满足。 */
 export type BackgroundStatus = 'running' | 'completed' | 'failed' | 'stopped';
-export type BackgroundActivity = Record<BackgroundStatus, number> & { items: { title: string; status: BackgroundStatus }[] };
+export type BackgroundActivity = Record<BackgroundStatus, number> & { items: { title: string; status: BackgroundStatus; id?: string; canStop?: boolean }[] };
 /** 一轮 prompt 的 token 用量；来源为 prompt 响应的 usage / _meta.quota。 */
 export type TurnUsage = { inputTokens: number; cachedInputTokens: number; cachedWriteTokens: number; outputTokens: number };
 export type RuntimeEvent = { type: 'capabilities'; steering: boolean; image: boolean; [key: string]: unknown }
@@ -91,6 +91,8 @@ export interface Runtime {
   open(oldSessionId: string | undefined, onProgress: (text: string) => void,
     onPermission: (request: RequestPermissionRequest) => Promise<RequestPermissionResponse>, signal?: AbortSignal, hooks?: RuntimeHooks): Promise<string>;
   steer?(session: string, text: string, attachments?: PromptAttachment[]): Promise<'injected' | 'promptRequired'>;
+  /** 单独停止一个后台任务（AIR asyncTasks 扩展）；不取消父 prompt。 */
+  stopAsyncTask?(session: string, asyncTaskId: string): Promise<boolean>;
   /** 在已建立会话上执行一轮 prompt，等整轮结束并返回 stopReason。 */
   prompt(session: string, text: string, attachments?: PromptAttachment[]): Promise<string>;
   /** 通知 Agent 取消当前执行；不等待确认，超时由 stop() 强制清理兜底。 */

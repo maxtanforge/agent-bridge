@@ -165,9 +165,9 @@ export class ClaudeBackground {
 
   activity(): BackgroundActivity {
     const activity: BackgroundActivity = { running: 0, completed: 0, failed: 0, stopped: 0, items: [] };
-    for (const { title, status } of this.work.values()) {
-      activity[status]++;
-      if (activity.items.length < 3) activity.items.push({ title, status });
+    for (const [id, task] of this.work) {
+      activity[task.status]++;
+      if (activity.items.length < 3) activity.items.push({ title: task.title, status: task.status, id, canStop: true });
     }
     return activity;
   }

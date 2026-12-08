@@ -305,7 +305,7 @@ export class AcpRuntime implements Runtime {
         // Advisories (API retries, MCP startup problems) travel as structured
         // notices instead of bold-label transcript lines inside the answer.
         session: { notices: {} },
-        _meta: { jetbrains: { air: { version: 1, capabilities: ['backgroundSubagents', 'sessionFailure'] } } },
+        _meta: { jetbrains: { air: { version: 1, capabilities: ['backgroundSubagents', 'sessionFailure', 'asyncTasks'] } } },
       }, clientInfo: { name: 'agent-bridge', version },
     }, this.requestOpts(signal));
     if (init.protocolVersion !== PROTOCOL_VERSION) throw new Error('Unsupported ACP version');
@@ -345,7 +345,7 @@ export class AcpRuntime implements Runtime {
       }
     }
     if (u.sessionUpdate === 'config_option_update') { run.config = u.configOptions; run.hooks.onEvent?.({ type: 'config', options: run.config }); }
-    if (['available_commands_update', 'session_info_update'].includes(u.sessionUpdate) || (run.live && this.prompting && ['tool_call', 'tool_call_update', 'plan', 'usage_update', 'notice'].includes(u.sessionUpdate))) {
+    if (['available_commands_update', 'session_info_update'].includes(u.sessionUpdate) || (run.live && this.prompting && ['tool_call', 'tool_call_update', 'plan', 'usage_update', 'notice', 'async_task_spawned', 'async_task_state_update', 'async_task_progress'].includes(u.sessionUpdate))) {
       run.hooks.onEvent?.({ type: 'update', update: u });
     }
     if (run.live && this.prompting && u.sessionUpdate === 'agent_message_chunk' && u.content.type === 'text') {
@@ -457,6 +457,12 @@ export class AcpRuntime implements Runtime {
         this.prompting = false;
       }
     }
+  }
+  /** 单独停止一个后台任务；返回 Adapter 的 stopped 应答。 */
+  async stopAsyncTask(sessionId: string, asyncTaskId: string): Promise<boolean> {
+    if (!this.connection || this.readySession !== sessionId) throw new Error('Runtime not ready');
+    const result = await this.connection.agent.request('_session/async_task/stop', { sessionId, asyncTaskId }, { cancellationSignal: AbortSignal.any([this.lifetime.signal, AbortSignal.timeout(30000)]), stopWaitingOnCancel: true }) as { stopped?: unknown };
+    return result?.stopped === true;
   }
   async steer(sessionId: string, text: string, attachments: PromptAttachment[] = []): Promise<'injected' | 'promptRequired'> {
     if (!this.connection || this.readySession !== sessionId) throw new Error('Runtime not ready');

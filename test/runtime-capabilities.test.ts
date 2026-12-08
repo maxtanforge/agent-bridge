@@ -271,3 +271,17 @@ test('a resource attachment is forwarded as a prompt content block when negotiat
     else process.env.CLAUDE_CONFIG_DIR = before;
   }
 });
+
+test('asyncTasks are declared and individually stoppable via the adapter extension', async () => {
+  const rt = new AcpRuntime(process.cwd(), fixture);
+  let text = '';
+  try {
+    const s = await rt.open(undefined, c => text += c, permission);
+    await rt.prompt(s, 'bg');
+    const echoed = JSON.parse(text);
+    assert.ok(echoed.capabilities._meta.jetbrains.air.capabilities.includes('asyncTasks'), 'initialize declares asyncTasks');
+    assert.equal(await rt.stopAsyncTask!(s, 'at-1'), true);
+  } finally {
+    await rt.stop();
+  }
+});

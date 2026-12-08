@@ -533,3 +533,27 @@ test('tool activity writes a throttled progress snapshot on the task row', async
     assert.ok(snapshot.tools.some((t: { title: string }) => t.title === 'Running tests'));
   } finally { await f.close(); }
 });
+
+test('/bg lists and stops background tasks for the running task only', async () => {
+  const f = fixture(); const stopped: string[] = [];
+  (f.runtime as { stopAsyncTask?: (s: string, id: string) => Promise<boolean> }).stopAsyncTask
+    = async (_s, id) => { stopped.push(id); return true; };
+  const running = f.bridge.handle(message);
+  try {
+    await nextTurn();
+    f.hooks().onEvent?.({ type: 'background', activity: { running: 1, completed: 1, failed: 0, stopped: 0,
+      items: [{ id: 'at-1', title: 'Build the docs', status: 'completed' as const, canStop: true },
+        { id: 'at-2', title: 'Monitor loop', status: 'running' as const, canStop: false }] } });
+    await f.command('/bg');
+    assert.match(f.sent.at(-1)!, /1\. Build the docs：已完成/);
+    assert.match(f.sent.at(-1)!, /2\. Monitor loop：运行中（不可单独停止）/);
+    await f.command('/bg stop 2');
+    assert.match(f.sent.at(-1)!, /不支持单独停止/);
+    await f.command('/bg stop 1');
+    assert.deepEqual(stopped, ['at-1']);
+    assert.match(f.sent.at(-1)!, /已请求停止/);
+    f.finish(); await running;
+    await f.command('/bg');
+    assert.match(f.sent.at(-1)!, /没有正在执行的任务/);
+  } finally { await f.close(); }
+});
