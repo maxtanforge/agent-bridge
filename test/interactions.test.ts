@@ -174,3 +174,24 @@ test('expired questions release callbacks and late replies are rejected', async 
   assert.deepEqual(await answer, { action: 'cancel' });
   assert.match(pending.answer('owner', id, 'A'), /过期/);
 });
+
+test('a timed-out question notifies the asker once with the timeout text', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const pending = new Interactions();
+  const notified: string[] = [];
+  const result = pending.ask('owner', question, undefined, async text => { notified.push(text); return true; });
+  t.mock.timers.tick(10 * 60 * 1000);
+  assert.deepEqual(await result, { action: 'cancel' });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.match(notified.at(-1)!, /超时/);
+  assert.equal(pending.count('owner'), 0);
+
+  const pending2 = new Interactions();
+  const custom: string[] = [];
+  const result2 = pending2.ask('owner', question, undefined, async text => { custom.push(text); return true; },
+    { timeoutText: '计划确认已超时，任务已停止。' });
+  t.mock.timers.tick(10 * 60 * 1000);
+  assert.deepEqual(await result2, { action: 'cancel' });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.match(custom.at(-1)!, /计划确认已超时/);
+});

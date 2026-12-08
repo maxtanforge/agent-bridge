@@ -64,10 +64,18 @@ const ClaudeFailureLabels: Record<string, string> = {
   advisory: '提示',
 };
 
-/** 结构化失败的用户可读文本；title/details 是 Adapter 给出的原始说明。 */
-export function claudeFailureText(kind: string | undefined, title?: string, details?: string): string {
+/** 结构化失败的用户可读文本；title/details 是 Adapter 给出的原始说明，
+ *  actions 是 Adapter 建议的恢复动作，转换为对应的修复提示。 */
+export function claudeFailureText(kind: string | undefined, title?: string, details?: string, actions?: string[]): string {
   const label = kind !== undefined && kind in ClaudeFailureLabels ? ClaudeFailureLabels[kind] : '未说明原因';
-  return [`Claude 终止了本轮执行（${label}）。`, title, details].filter(Boolean).join('\n');
+  const hints: string[] = [];
+  for (const action of actions ?? []) {
+    const hint = action === 'retry' ? '可直接重新发送任务重试。'
+      : action === 'login' ? '请检查模型网关的登录或凭证配置。'
+      : action === 'new_session' ? '建议先用 /new 新开会话再重试。' : undefined;
+    if (hint && !hints.includes(hint)) hints.push(hint);
+  }
+  return [`Claude 终止了本轮执行（${label}）。`, title, details, ...hints].filter(Boolean).join('\n');
 }
 
 import { nativeCommand } from './commands.ts';

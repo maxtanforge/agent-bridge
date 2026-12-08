@@ -18,6 +18,7 @@ const SessionFailureMeta = z.object({
       sessionFailure: z.object({
         severity: z.literal('error'), category: z.string(),
         kind: z.string().optional(), title: z.string().optional(), details: z.string().optional(),
+        reason: z.string().optional(), actions: z.array(z.string()).optional(),
       }),
     }),
   }),
@@ -28,10 +29,10 @@ function sessionErrorCategory(meta: unknown): string | undefined {
   return result.data?.jetbrains.air.sessionFailure.category;
 }
 
-function sessionFailure(meta: unknown): { kind?: string; title?: string; details?: string } | undefined {
+function sessionFailure(meta: unknown): { kind?: string; title?: string; details?: string; actions?: string[] } | undefined {
   const result = SessionFailureMeta.safeParse(meta);
   const failure = result.data?.jetbrains.air.sessionFailure;
-  return failure ? { kind: failure.kind, title: failure.title, details: failure.details } : undefined;
+  return failure ? { kind: failure.kind, title: failure.title, details: failure.details, actions: failure.actions } : undefined;
 }
 
 /** 会话偏好启动校验失败：偏好已保存但当前运行时不支持；任务文案需点名修复命令。 */
@@ -52,12 +53,14 @@ export class ClaudeFailureError extends Error {
   readonly kind?: string;
   readonly title?: string;
   readonly details?: string;
-  constructor(failure: { kind?: string; title?: string; details?: string } | undefined) {
+  readonly actions?: string[];
+  constructor(failure: { kind?: string; title?: string; details?: string; actions?: string[] } | undefined) {
     super(`Claude prompt failed: ${failure?.title ?? failure?.kind ?? 'unknown failure'}`);
     this.name = 'ClaudeFailureError';
     this.kind = failure?.kind;
     this.title = failure?.title;
     this.details = failure?.details;
+    this.actions = failure?.actions;
   }
 }
 

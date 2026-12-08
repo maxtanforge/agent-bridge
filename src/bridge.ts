@@ -54,6 +54,9 @@ type Active = {
   startedAt: number;
   /** 最近一次文本增量时间；仅用于 /status 展示，不代表工具心跳。 */
   lastOutputAt?: number;
+  /** 最近一次 ACP 活动（工具、计划、提示）的时间与摘要；仅用于 /status 展示。 */
+  lastActivityAt?: number;
+  lastActivityDetail?: string;
   phase: TaskPhase;
   /** 整个任务（含结果投递与清理）完成后 resolve；stop() 等待它。 */
   done: Promise<void>;
@@ -219,6 +222,7 @@ export class Bridge {
       `已运行：${elapsedText(now - active.startedAt)}`,
       `执行时限：${elapsedText(this.options.taskTimeout)}`,
       active.lastOutputAt === undefined ? '暂未收到文字进展。' : `最近文本输出：${elapsedText(now - active.lastOutputAt)}前`,
+      active.lastActivityAt === undefined ? '' : `最近活动：${elapsedText(now - active.lastActivityAt)}前${active.lastActivityDetail ? `（${active.lastActivityDetail}）` : ''}`,
       this.features.brief(this.key(active.message)),
       active.inputs?.count ? `待投递补充：${active.inputs.count} 条（属于当前任务，/cancel 一并停止）。` : '',
     ].filter(Boolean).join('\n');
@@ -470,7 +474,8 @@ export class Bridge {
           requestedSchema: { type: 'object', properties: { action: { type: 'string', oneOf: offered.map(o => ({
             const: o.optionId, title: o.optionId === 'exit-plan-bypass' ? '批准执行' : '继续规划',
             ...(o.optionId === 'exit-plan-bypass' ? { description: '批准后立即按计划执行' } : {}) })) } }, required: ['action'] },
-        }, a.opening.signal, (text, questionId) => this.question(m, text, questionId));
+        }, a.opening.signal, (text, questionId) => this.question(m, text, questionId),
+        { timeoutText: '计划确认已超时（10 分钟），任务已停止；重新发送任务并再次 /mode plan 可重新规划。' });
         activity = featureRun?.state.activityText('正在回复') ?? '正在回复';
         feedback?.update(snapshot(), activity);
         const optionId = answer.action === 'accept' && typeof answer.content?.action === 'string' ? answer.content.action : undefined;
@@ -492,6 +497,10 @@ export class Bridge {
             a.phase = TaskPhase.WaitingBackground;
           }
           featureRun?.hooks.onEvent?.(event);
+          if (event.type === 'update' && !['available_commands_update', 'session_info_update'].includes(String(event.update.sessionUpdate))) {
+            a.lastActivityAt = Date.now();
+            a.lastActivityDetail = featureRun?.state.activityText().split('\n')[0];
+          }
         },
       });
       if (a.cancelled) throw new Error('cancelled');
@@ -544,7 +553,7 @@ export class Bridge {
         result = `原会话的执行历史不再存在（可能已按保留期清理）。已解除会话绑定，直接重新发送即可从新会话开始。\n\n未执行的输入：\n${m.text}`;
       }
       else if (error instanceof AttachmentError) result = error.message;
-      else if (error instanceof ClaudeFailureError) result = claudeFailureText(error.kind, error.title, error.details);
+      else if (error instanceof ClaudeFailureError) result = claudeFailureText(error.kind, error.title, error.details, error.actions);
       else if (promptStarted) result = '运行中断，任务未正常完成。请检查工作区中的已有改动，再决定是否重试。';
       else result = '任务准备失败，尚未发送给 Claude。请检查运行环境后重新发送。';
       if (output) result = `${snapshot()}\n\n（${result}以上为部分输出。）`;

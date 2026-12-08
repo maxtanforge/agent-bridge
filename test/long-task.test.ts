@@ -173,3 +173,26 @@ test('status remains available while a cancellation is waiting for execution to 
     assert.match(f.sent.at(-1)!, /取消中/);
   } finally { f.finish('cancelled'); await run; await cancelling; await f.bridge.stop(); f.db.close(); }
 });
+
+test('status reports recent tool activity even without fresh text output', async () => {
+  const db = new Store(':memory:'); const sent: string[] = [];
+  let hooks: import('../src/types.ts').RuntimeHooks | undefined; let finish!: () => void;
+  const runtime: Runtime = {
+    async open(_old, _update, _permission, _signal, h) { hooks = h; return 's'; },
+    async prompt() {
+      hooks?.onEvent?.({ type: 'update', update: { sessionUpdate: 'tool_call', toolCallId: 't1', title: 'Running tests', status: 'in_progress' } });
+      await new Promise<void>(r => { finish = r; });
+      return 'end_turn';
+    },
+    async cancel() { finish?.(); }, async stop() {},
+  };
+  const bridge = new Bridge(db, runtime, { async send(_m, text) { sent.push(text); } },
+    { users: ['u'], admins: [], workspace: 'w', taskTimeout: 60000, cancelGrace: 10 });
+  const running = bridge.handle({ ...message, id: 'act', text: 'go' });
+  await nextTurn();
+  for (let i = 0; i < 50 && bridge.active?.lastActivityAt === undefined; i++) await nextTurn();
+  await bridge.handle({ ...message, id: 'st', text: '/status' });
+  assert.match(sent.at(-1)!, /最近活动/);
+  assert.match(sent.at(-1)!, /Running tests/);
+  finish(); await running; db.close();
+});

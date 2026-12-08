@@ -74,3 +74,11 @@ test('a notice explains silence only while no tool or plan is active', () => {
   state.apply({ type: 'update', update: { sessionUpdate: 'notice', title: 'MCP server failed to start', severity: 'error' } });
   assert.match(state.activityText(), /正在执行工具/);
 });
+
+test('a notice keeps its description in the activity line', () => {
+  const state = new AgentState();
+  state.apply({ type: 'update', update: { sessionUpdate: 'notice', title: 'Retrying API request', severity: 'warning',
+    description: 'HTTP 529 (overloaded). Next attempt in 8s.' } });
+  assert.match(state.activityText(), /Retrying API request/);
+  assert.match(state.activityText(), /HTTP 529/);
+});
