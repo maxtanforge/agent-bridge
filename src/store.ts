@@ -14,6 +14,23 @@ export const DefaultDataRetentionMs = 30 * 24 * 60 * 60 * 1000;
 /** /result 取回的结果行。 */
 type ResultRow = { task: string; text: string; delivery: DeliveryState };
 
+const ToolStatusLabel: Record<string, string> = { pending: '待执行', in_progress: '进行中', completed: '已完成', failed: '失败' };
+/** 中断通知引用的进度快照文本；损坏或空快照返回空串。 */
+function progressText(raw: string | null | undefined): string {
+  if (!raw) return '';
+  try {
+    const parsed = JSON.parse(raw) as { tools?: { title?: unknown; status?: unknown }[]; files?: unknown[] };
+    const parts: string[] = [];
+    const toolText = (Array.isArray(parsed.tools) ? parsed.tools : []).slice(-5)
+      .map(t => typeof t?.title === 'string' ? `${t.title.slice(0, 80)}（${ToolStatusLabel[String(t.status)] ?? '已结束'}）` : '')
+      .filter(Boolean).join('、');
+    if (toolText) parts.push(`最近操作：${toolText}`);
+    const fileText = (Array.isArray(parsed.files) ? parsed.files : []).filter((f): f is string => typeof f === 'string').slice(0, 10).join('、');
+    if (fileText) parts.push(`已改动文件：${fileText}`);
+    return parts.length ? `\n\n中断前最近活动——${parts.join('；')}。` : '';
+  } catch { return ''; }
+}
+
 export class Store {
   db: DatabaseSync;
   constructor(path: string, retentionMs: number = DefaultDataRetentionMs) {
@@ -24,16 +41,23 @@ export class Store {
       CREATE TABLE IF NOT EXISTS sessions (id TEXT PRIMARY KEY, acp TEXT NOT NULL, last_used_at INTEGER);
       CREATE TABLE IF NOT EXISTS tasks (id TEXT PRIMARY KEY, session TEXT, message TEXT, status TEXT, at INTEGER);
       CREATE TABLE IF NOT EXISTS results (task TEXT PRIMARY KEY, text TEXT NOT NULL, delivery TEXT NOT NULL, attempts INTEGER NOT NULL DEFAULT 0);
+      CREATE TABLE IF NOT EXISTS session_history (owner TEXT NOT NULL, acp TEXT NOT NULL, at INTEGER NOT NULL, title TEXT, PRIMARY KEY(owner,acp));
+      CREATE TABLE IF NOT EXISTS session_preferences (owner TEXT PRIMARY KEY, value TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS task_usage (task TEXT PRIMARY KEY, input_tokens INTEGER NOT NULL DEFAULT 0, cached_input INTEGER NOT NULL DEFAULT 0,
         cached_write INTEGER NOT NULL DEFAULT 0, output_tokens INTEGER NOT NULL DEFAULT 0, context_used INTEGER, context_size INTEGER, cost_usd REAL, at INTEGER NOT NULL);`);
     this.db.exec('BEGIN IMMEDIATE');
     try {
       const now = Date.now();
-      this.migrateSessionHistory(now);
+      this.migrate(now);
       // 进程已丢失，历史会话无法证明工具执行到哪一步；重启保存中断通知，不重放任务。
-      const recordInterruption = this.db.prepare('INSERT OR IGNORE INTO results(task,text,delivery) SELECT id,?,? FROM tasks WHERE status=?');
-      recordInterruption.run('服务重启，运行中的任务已中断，可能已执行部分或全部操作。请检查工作区，确认当前状态后再决定是否重试。', DeliveryState.Failed, TaskState.Running);
-      recordInterruption.run('服务重启，排队任务已中断且未执行，请重新发送。', DeliveryState.Failed, TaskState.Queued);
+      // 运行中的任务引用其进度快照，说明中断前最近的活动。
+      const runningTasks = this.db.prepare('SELECT id,progress FROM tasks WHERE status=?').all(TaskState.Running) as { id: string; progress: string | null }[];
+      for (const row of runningTasks) {
+        this.db.prepare('INSERT OR IGNORE INTO results(task,text,delivery) VALUES (?,?,?)')
+          .run(row.id, `服务重启，运行中的任务已中断，可能已执行部分或全部操作。请检查工作区，确认当前状态后再决定是否重试。${progressText(row.progress)}`, DeliveryState.Failed);
+      }
+      this.db.prepare('INSERT OR IGNORE INTO results(task,text,delivery) SELECT id,?,? FROM tasks WHERE status=?')
+        .run('服务重启，排队任务已中断且未执行，请重新发送。', DeliveryState.Failed, TaskState.Queued);
       this.db.prepare('UPDATE tasks SET status=?,at=? WHERE status IN (?,?)')
         .run(TaskState.Interrupted, now, TaskState.Running, TaskState.Queued);
       // 重启后已无在途投递，待发送结果可通过 /result failed 找回。
@@ -62,23 +86,30 @@ export class Store {
       this.db.exec('COMMIT');
     } catch (error) { this.db.exec('ROLLBACK'); throw error; }
   }
-  private migrateSessionHistory(now: number) {
-    if (this.db.prepare('PRAGMA user_version').get()!.user_version !== 0) return;
-    // 旧映射的 NULL 时间戳仍禁止隐式恢复；历史保留期从本次迁移起算。
-    const columns = this.db.prepare('PRAGMA table_info(sessions)').all();
-    if (!columns.some(column => column.name === 'last_used_at')) this.db.exec('ALTER TABLE sessions ADD COLUMN last_used_at INTEGER');
-    const historyColumns = this.db.prepare('PRAGMA table_info(session_history)').all();
-    this.db.exec(`CREATE TABLE IF NOT EXISTS session_history (owner TEXT NOT NULL, acp TEXT NOT NULL, at INTEGER NOT NULL, title TEXT, PRIMARY KEY(owner,acp));
-      CREATE TABLE IF NOT EXISTS session_preferences (owner TEXT PRIMARY KEY, value TEXT NOT NULL);`);
-    if (historyColumns.length > 0 && !historyColumns.some(column => column.name === 'title')) {
-      this.db.exec('ALTER TABLE session_history ADD COLUMN title TEXT');
+  private migrate(now: number) {
+    const version = () => this.db.prepare('PRAGMA user_version').get()!.user_version as number;
+    if (version() < 1) {
+      // 旧映射的 NULL 时间戳仍禁止隐式恢复；历史保留期从本次迁移起算。
+      const columns = this.db.prepare('PRAGMA table_info(sessions)').all();
+      if (!columns.some(column => column.name === 'last_used_at')) this.db.exec('ALTER TABLE sessions ADD COLUMN last_used_at INTEGER');
+      const historyColumns = this.db.prepare('PRAGMA table_info(session_history)').all();
+      this.db.exec(`CREATE TABLE IF NOT EXISTS session_history (owner TEXT NOT NULL, acp TEXT NOT NULL, at INTEGER NOT NULL, title TEXT, PRIMARY KEY(owner,acp));
+        CREATE TABLE IF NOT EXISTS session_preferences (owner TEXT PRIMARY KEY, value TEXT NOT NULL);`);
+      if (historyColumns.length > 0 && !historyColumns.some(column => column.name === 'title')) {
+        this.db.exec('ALTER TABLE session_history ADD COLUMN title TEXT');
+      }
+      // 已有历史表时，仅修复旧版以 0 记录或清理掉的无时间戳映射。
+      this.db.prepare(`INSERT INTO session_history(owner,acp,at)
+        SELECT id,acp,COALESCE(last_used_at,:now) FROM sessions WHERE last_used_at IS NULL OR :new_history
+        ON CONFLICT(owner,acp) DO UPDATE SET at=excluded.at WHERE session_history.at=0`)
+        .run({ now, new_history: historyColumns.length === 0 ? 1 : 0 });
+      this.db.exec('PRAGMA user_version=1');
     }
-    // 已有历史表时，仅修复旧版以 0 记录或清理掉的无时间戳映射。
-    this.db.prepare(`INSERT INTO session_history(owner,acp,at)
-      SELECT id,acp,COALESCE(last_used_at,:now) FROM sessions WHERE last_used_at IS NULL OR :new_history
-      ON CONFLICT(owner,acp) DO UPDATE SET at=excluded.at WHERE session_history.at=0`)
-      .run({ now, new_history: historyColumns.length === 0 ? 1 : 0 });
-    this.db.exec('PRAGMA user_version=1');
+    if (version() < 2) {
+      // 执行进度快照：供重启中断通知引用，随任务行清理。
+      this.db.exec('ALTER TABLE tasks ADD COLUMN progress TEXT');
+      this.db.exec('PRAGMA user_version=2');
+    }
   }
   /** 消息去重；首次见到该消息 id 返回 true，重复事件返回 false。 */
   claim(id: string): boolean {
@@ -86,7 +117,7 @@ export class Store {
   }
   /** 插入 running 或 queued 任务行；运行入口经 accept 的事务调用。 */
   task(id: string, session: string, message: string, status: typeof TaskState.Running | typeof TaskState.Queued = TaskState.Running) {
-    this.db.prepare('INSERT INTO tasks VALUES (?,?,?,?,?)').run(id, session, message, status, Date.now());
+    this.db.prepare('INSERT INTO tasks (id,session,message,status,at) VALUES (?,?,?,?,?)').run(id, session, message, status, Date.now());
   }
   /** 去重与任务创建同事务；失败整体回滚，允许同一消息稍后重试。 */
   accept(id: string, session: string, message: string, status: typeof TaskState.Running | typeof TaskState.Queued = TaskState.Running): boolean {
@@ -132,6 +163,11 @@ export class Store {
   }
   taskStatus(id: string): TaskState | undefined {
     return (this.db.prepare('SELECT status FROM tasks WHERE id=?').get(id) as { status: TaskState } | undefined)?.status;
+  }
+  /** 执行中的进度快照（工具与改动文件的有界投影）；重启中断通知引用，随任务行清理。 */
+  taskProgress(id: string, snapshot: string) {
+    this.db.prepare('UPDATE tasks SET progress=? WHERE id=? AND status IN (?,?)')
+      .run(snapshot, id, TaskState.Running, TaskState.Queued);
   }
   /** 记录一个任务的累计 token 用量与结束时的上下文占用；随任务行被保留期清理。 */
   recordUsage(task: string, usage: { inputTokens: number; cachedInputTokens: number; cachedWriteTokens: number; outputTokens: number; contextUsed?: number; contextSize?: number; costUsd?: number }) {

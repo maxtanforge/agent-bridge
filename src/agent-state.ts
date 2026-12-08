@@ -88,6 +88,10 @@ export class AgentState {
   changeSummary() {
     return this.diffFiles.size ? `ACP 报告的文件变更（最多 20 项）：\n${[...this.diffFiles].map(name => `- ${name}`).join('\n')}` : '';
   }
+  /** 有界的执行进度投影：最近 10 个工具与至多 20 个改动文件；供进度快照落库。 */
+  progressSnapshot(): { tools: { title: string; status: string }[]; files: string[] } {
+    return { tools: [...this.tools.values()].slice(-10).map(t => ({ title: t.title, status: t.status })), files: [...this.diffFiles].slice(0, 20) };
+  }
   private config(values: unknown[]) {
     this.rawConfig = values.slice(0, 30).map(object);
     this.options = this.rawConfig.map(o => ({ id: text(o.id, 80), name: text(o.name, 80), value: text(o.currentValue, 120),

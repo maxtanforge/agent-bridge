@@ -426,6 +426,8 @@ export class Bridge {
     // 累计 token 用量与最近一次上下文/费用快照；任务结束时落库（W8）。
     const usage = { inputTokens: 0, cachedInputTokens: 0, cachedWriteTokens: 0, outputTokens: 0 };
     let context: { used: number; size: number; costUsd?: number } | undefined;
+    // 进度快照节流落库：重启中断通知引用（W9）。
+    let progressAt = 0;
     const deadline = setTimeout(() => {
       if (a.cancelled) return;
       timedOut = true;
@@ -523,6 +525,11 @@ export class Bridge {
           if (event.type === 'update' && !['available_commands_update', 'session_info_update'].includes(String(event.update.sessionUpdate))) {
             a.lastActivityAt = Date.now();
             a.lastActivityDetail = featureRun?.state.activityText().split('\n')[0];
+            if (Date.now() - progressAt > 1000) {
+              progressAt = Date.now();
+              try { this.db.taskProgress(id, JSON.stringify(featureRun?.state.progressSnapshot() ?? { tools: [], files: [] })); }
+              catch (error) { this.report(error, 'task-progress', id); }
+            }
           }
         },
       });

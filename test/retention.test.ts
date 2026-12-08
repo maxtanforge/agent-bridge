@@ -22,7 +22,7 @@ test('startup retention removes expired dedup, task, result and history rows and
     db.delivered('sent-task', true);
     db.saveSession('session', 'acp-recent');
     db.db.prepare('INSERT INTO messages VALUES (?,?)').run('old-message', expired);
-    db.db.prepare('INSERT INTO tasks VALUES (?,?,?,?,?)').run('old-task', 'old-session', 'old-message', TaskState.Completed, expired);
+    db.db.prepare('INSERT INTO tasks (id,session,message,status,at) VALUES (?,?,?,?,?)').run('old-task', 'old-session', 'old-message', TaskState.Completed, expired);
     db.db.prepare('INSERT INTO results(task,text,delivery) VALUES (?,?,?)').run('old-task', 'old result', 'pending');
     db.db.prepare('INSERT INTO session_history(owner,acp,at) VALUES (?,?,?)').run('old-session', 'acp-old', expired);
     db.close();
@@ -41,7 +41,7 @@ test('startup retention removes expired dedup, task, result and history rows and
       assert.deepEqual(db.sessionHistory('old-session'), []);
       assert.ok(db.sessionHistory('session').some(entry => entry.acp === 'acp-recent'));
     } finally { db.close(); }
-  } finally { rmSync(dir, { recursive: true, force: true }); }
+  } finally { rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }); }
 });
 
 test('restart interrupt marking happens before retention so old waiting work stays retrievable', () => {
@@ -62,7 +62,7 @@ test('restart interrupt marking happens before retention so old waiting work sta
       assert.equal(db.accept('replay', 'session', 'message'), false);
       assert.equal(db.taskStatus('replay'), undefined);
     } finally { db.close(); }
-  } finally { rmSync(dir, { recursive: true, force: true }); }
+  } finally { rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }); }
 });
 
 test('restart records a retrievable notice for an interrupted running task', () => {
@@ -82,7 +82,7 @@ test('restart records a retrievable notice for an interrupted running task', () 
       assert.equal(db.latestResult('session', 'failed')?.task, 'running');
       assert.equal(db.resultForTask('other', 'running'), undefined);
     } finally { db.close(); }
-  } finally { rmSync(dir, { recursive: true, force: true }); }
+  } finally { rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }); }
 });
 
 test('restart preserves an existing result for an interrupted running task', () => {
@@ -101,7 +101,7 @@ test('restart preserves an existing result for an interrupted running task', () 
       assert.equal(db.resultForTask('session', 'running')?.delivery, 'sent');
       assert.equal(db.db.prepare('SELECT attempts FROM results WHERE task=?').get('running')?.attempts, 2);
     } finally { db.close(); }
-  } finally { rmSync(dir, { recursive: true, force: true }); }
+  } finally { rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }); }
 });
 
 test('a legacy mapping without a timestamp remains available for explicit resume only', () => {
@@ -121,7 +121,7 @@ test('a legacy mapping without a timestamp remains available for explicit resume
       assert.equal(db.resumeSession('owner', 'legacy'), true);
       assert.equal(db.session('owner'), 'legacy');
     } finally { db.close(); }
-  } finally { rmSync(dir, { recursive: true, force: true }); }
+  } finally { rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }); }
 });
 
 test('startup repairs pruned legacy history once and lets it expire normally', t => {
@@ -159,7 +159,7 @@ test('startup repairs pruned legacy history once and lets it expire normally', t
       assert.equal(db.resumeSession('owner', 'missing'), false);
       assert.deepEqual(db.sessionHistory('known-owner'), []);
     } finally { db.close(); }
-  } finally { rmSync(dir, { recursive: true, force: true }); }
+  } finally { rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }); }
 });
 
 test('startup retention removes expired session bindings but keeps recent ones', () => {
@@ -179,7 +179,7 @@ test('startup retention removes expired session bindings but keeps recent ones',
       assert.equal(db.session('legacy-owner'), undefined, 'timestamp-less bindings stay non-resumable');
       assert.equal(db.session('recent-owner'), 'acp-recent');
     } finally { db.close(); }
-  } finally { rmSync(dir, { recursive: true, force: true }); }
+  } finally { rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }); }
 });
 
 test('retention also removes result rows whose task row is already gone', () => {
@@ -194,7 +194,7 @@ test('retention also removes result rows whose task row is already gone', () => 
     try {
       assert.equal(db.db.prepare('SELECT COUNT(*) AS n FROM results WHERE task=?').get('orphan')!.n, 0);
     } finally { db.close(); }
-  } finally { rmSync(dir, { recursive: true, force: true }); }
+  } finally { rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }); }
 });
 
 test('a running instance sweeps expired rows without waiting for a restart', () => {
@@ -205,7 +205,7 @@ test('a running instance sweeps expired rows without waiting for a restart', () 
     db.saveSession('session', 'acp-recent');
     const expired = Date.now() - 31 * day;
     db.db.prepare('INSERT INTO messages VALUES (?,?)').run('old-message', expired);
-    db.db.prepare('INSERT INTO tasks VALUES (?,?,?,?,?)').run('old-task', 'old-session', 'old-message', TaskState.Completed, expired);
+    db.db.prepare('INSERT INTO tasks (id,session,message,status,at) VALUES (?,?,?,?,?)').run('old-task', 'old-session', 'old-message', TaskState.Completed, expired);
     db.db.prepare('INSERT INTO results(task,text,delivery) VALUES (?,?,?)').run('old-task', 'old result', 'pending');
     db.db.prepare('INSERT INTO session_history(owner,acp,at) VALUES (?,?,?)').run('old-session', 'acp-old', expired);
     db.db.prepare('INSERT INTO sessions(id,acp,last_used_at) VALUES (?,?,?)').run('old-session', 'acp-old', expired);
@@ -256,4 +256,41 @@ test('a full session id resumes even when it scrolled out of the /sessions windo
     assert.equal(db.resumeSession('owner', oldest), true);
     assert.equal(db.session('owner'), oldest);
   } finally { db.close(); }
+});
+
+test('a v1 database gains the progress column without losing rows', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'bridge-retention-'));
+  const path = join(dir, 'bridge.db');
+  try {
+    const legacy = new DatabaseSync(path);
+    legacy.exec(`CREATE TABLE tasks (id TEXT PRIMARY KEY, session TEXT, message TEXT, status TEXT, at INTEGER);
+      INSERT INTO tasks VALUES ('kept','owner','message','completed',${Date.now() - day});
+      PRAGMA user_version=1;`);
+    legacy.close();
+    const db = new Store(path);
+    try {
+      assert.equal(db.db.prepare('PRAGMA user_version').get()!.user_version, 2);
+      assert.ok(db.db.prepare('PRAGMA table_info(tasks)').all().some((c: { name: string }) => c.name === 'progress'));
+      assert.equal(db.taskStatus('kept'), TaskState.Completed);
+    } finally { db.close(); }
+  } finally { rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }); }
+});
+
+test('task progress is stored while running and quoted in the restart interruption notice', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'bridge-retention-'));
+  const path = join(dir, 'bridge.db');
+  try {
+    let db = new Store(path);
+    db.accept('prog', 'owner', 'message');
+    db.taskProgress('prog', JSON.stringify({ tools: [{ title: 'Running tests', status: 'in_progress' }, { title: 'Edit runtime.ts', status: 'completed' }], files: ['src/runtime.ts'] }));
+    db.close();
+    db = new Store(path, 30 * day);
+    try {
+      assert.equal(db.taskStatus('prog'), TaskState.Interrupted);
+      const text = db.resultForTask('owner', 'prog')!.text;
+      assert.match(text, /中断前最近活动/);
+      assert.match(text, /Running tests/);
+      assert.match(text, /src\/runtime\.ts/);
+    } finally { db.close(); }
+  } finally { rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }); }
 });

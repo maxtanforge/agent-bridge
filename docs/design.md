@@ -219,10 +219,10 @@ SQLite 开启 WAL，busy_timeout 为 5 秒。使用 CREATE TABLE IF NOT EXISTS �
 | sessions | 会话键到 ACP session ID 的映射及 last_used_at 活动时间；闲置不删除绑定，启动清理随保留期删除过期与无时间戳绑定 |
 | session_history | Bridge 创建或恢复过的会话 ID、所属会话键和最近使用时间；只在所属用户/聊天/话题内列出 |
 | session_preferences | 会话键对应的 model、effort、mode 偏好，运行时验证支持后生效 |
-| tasks | 任务 ID、会话键、消息去重键、状态和时间；新建进入 running 或 queued |
+| tasks | 任务 ID、会话键、消息去重键、状态、时间和执行进度快照（最近 10 个工具与至多 20 个改动文件，节流 1 秒写入，随任务行清理）；新建进入 running 或 queued |
 | results | 任务 ID、最终发送文本、pending/sent/failed 投递状态、投递轮次数 attempts |
 
-tasks 使用 queued/running/completed/failed/cancelled/interrupted。启动在同一事务内将遗留 queued/running 任务改为 interrupted，刷新 at 并为缺少结果的任务保存中断通知。queued 通知说明任务未执行。running 通知说明任务可能已执行部分或全部操作，请先检查工作区。中断通知和遗留 pending 结果的投递状态均标记为 failed，供 /result failed 取回。启动时不自动重放任务或补发结果。正常停止时先从内存移走全部等待项并同步记录 interrupted 结果，再尽力发送通知。取消排队任务保存 cancelled 结果。
+tasks 使用 queued/running/completed/failed/cancelled/interrupted。启动在同一事务内将遗留 queued/running 任务改为 interrupted，刷新 at 并为缺少结果的任务保存中断通知。running 通知引用该任务最后写入的进度快照（中断前最近操作与已改动文件），queued 通知说明任务未执行。中断通知和遗留 pending 结果的投递状态均标记为 failed，供 /result failed 取回。启动时不自动重放任务或补发结果。正常停止时先从内存移走全部等待项并同步记录 interrupted 结果，再尽力发送通知。取消排队任务保存 cancelled 结果。
 
 /result 按会话键和结果写入顺序查询最近已保存结果，可能是当前运行任务之前的结果；取消较晚提交的排队任务不会遮住随后完成的当前任务答案。带任务编号时按同一会话键精确查找；failed 按写入顺序查找投递失败的结果。每次完整结果投递结束后 attempts 加一，含用户重取。任一次投递成功即保留 sent 状态。回复正文与任务终态同事务保存（会话恢复附注仅用于本次任务投递）；若数据库不可写，则记录错误并尽力发送，不能保证结果持久化。
 

@@ -520,3 +520,16 @@ test('/usage falls back to the persisted record when no live state exists', asyn
   assert.match(f.sent.at(-1)!, /网关账单|以网关/);
   await f.close();
 });
+
+test('tool activity writes a throttled progress snapshot on the task row', async () => {
+  const f = fixture(); const running = f.bridge.handle(message);
+  try {
+    await nextTurn();
+    f.hooks().onEvent?.({ type: 'update', update: { sessionUpdate: 'tool_call', toolCallId: 't1', title: 'Running tests', status: 'in_progress' } });
+    f.finish(); await running;
+    const progress = f.db.db.prepare('SELECT progress FROM tasks WHERE session=?').get(f.bridge.key(message)) as { progress: string | null };
+    assert.ok(progress.progress, 'a progress snapshot exists');
+    const snapshot = JSON.parse(progress.progress!);
+    assert.ok(snapshot.tools.some((t: { title: string }) => t.title === 'Running tests'));
+  } finally { await f.close(); }
+});
