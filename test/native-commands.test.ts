@@ -461,3 +461,30 @@ test('an unsupported saved preference fails with the offending value and the fix
   assert.match(f.sent.at(-1)!, /\/model default/);
   await f.close();
 });
+
+test('/sessions numbers entries and /resume accepts sequence numbers and unique prefixes', async () => {
+  const f = fixture();
+  const key = f.bridge.key(message);
+  f.db.saveSession(key, '11111111-aaaa-4bbb-8ccc-111111111111');
+  f.db.saveSession(key, '22222222-aaaa-4bbb-8ccc-222222222222');
+  await f.command('/sessions');
+  const listing = f.sent.at(-1)!;
+  assert.match(listing, /1\.\s+22222222-aaaa-4bbb-8ccc-222222222222/);
+  assert.match(listing, /2\.\s+11111111-aaaa-4bbb-8ccc-111111111111/);
+  assert.doesNotMatch(listing, /\/resume <会话编号>/);
+  await f.command('/resume 1');
+  assert.match(f.sent.at(-1)!, /已选择历史会话/);
+  assert.equal(f.db.session(key), '22222222-aaaa-4bbb-8ccc-222222222222');
+  await f.command('/resume 11111111');
+  assert.match(f.sent.at(-1)!, /已选择历史会话/);
+  assert.equal(f.db.session(key), '11111111-aaaa-4bbb-8ccc-111111111111');
+  f.db.saveSession(key, '11112222-aaaa-4bbb-8ccc-333333333333');
+  await f.command('/resume 1111');
+  assert.match(f.sent.at(-1)!, /多个会话|不唯一|前缀/);
+  await f.command('/resume 99999999');
+  assert.match(f.sent.at(-1)!, /不存在/);
+  await f.command('/resume 0');
+  assert.match(f.sent.at(-1)!, /不存在/);
+  await f.command('/resume 4');
+  assert.match(f.sent.at(-1)!, /不存在/);
+});

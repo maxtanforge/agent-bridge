@@ -13,7 +13,7 @@ Claude 能力：/commands /tools /plan /usage /capabilities /config
 计划审批：/mode plan 下 Claude 提交计划后，回复“批准执行”或编号确认；“继续规划”继续修改
 多项表单：逐项回答，核对后“提交”；“修改 字段名 回答”；“跳过本项”跳过非必填项
 备用命令：/answer <问题编号> <回答或 JSON> /skip <问题编号>
-会话历史：/sessions /resume <会话编号>（仅本人当前聊天和话题）
+会话历史：/sessions；/resume <序号>、会话 ID 或其前缀（至少 8 位），仅本人当前聊天和话题
 执行偏好：/mode plan 或 /mode execute；/model <值>；/effort <值>；default 恢复默认
 偏好设置在本会话无执行中和排队任务时修改，下次执行生效；/config 查看运行时可选值。
 可发送 PNG/JPEG/GIF/WebP 图片（最多 5 MiB）或 UTF-8 文本附件（最多 256 KiB）。

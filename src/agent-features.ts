@@ -84,12 +84,16 @@ export class AgentFeatures {
       }
       case 'sessions': {
         const sessions = this.db.sessionHistory(key);
-        await reply(sessions.length ? sessions.map(s => `${s.title ? `${s.title}\n` : ''}${s.acp} — ${s.at ? new Date(s.at).toISOString() : '旧会话'}`).join('\n\n') + '\n\n/resume <会话编号> 选择下次恢复；仅列最近 20 项。' : '当前会话没有可恢复的历史记录。'); break;
+        const format = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'short', timeStyle: 'short' });
+        await reply(sessions.length ? sessions.map((s, index) =>
+          `${index + 1}. ${s.title ? `${s.title}\n` : ''}${s.acp} — ${s.at ? format.format(new Date(s.at)) : '旧会话'}`).join('\n\n')
+          + '\n\n/resume <序号>、会话 ID 或其前缀（至少 8 位）选择下次恢复；仅列最近 20 项。'
+          : '当前会话没有可恢复的历史记录。'); break;
       }
       case 'resume':
         if (this.ports.busy(key)) { await reply('当前会话有执行中或排队任务，请完成或取消后切换。'); break; }
         if (this.db.resumeSession(key, argument)) { this.clear(key); await reply('已选择历史会话，下次任务恢复；恢复失败会保留上下文绑定并停止执行，可重试或用 /new 新开会话。'); }
-        else await reply('会话不存在或不属于本人当前聊天和话题。');
+        else await reply('会话不存在、编号越界或前缀不唯一；/sessions 查看当前列表。');
         break;
       case 'mode': case 'model': case 'effort': {
         if (!argument) { await reply(`当前偏好：${JSON.stringify(this.db.preferences(key))}；/config 查看原生可选项。`); break; }
