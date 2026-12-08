@@ -268,7 +268,7 @@ CardKit 创建或正文更新失败，或卡片引用发送被 API 明确永久�
 
 日志记录任务 ID、阶段、安全错误类别/代码和投递分类，不输出原始异常、请求头、prompt 或环境变量。首次注册还会向标准输出打印有时效的授权二维码和链接，能够访问日志的人可使用该链接，应限制首次启动日志的访问。
 
-飞书 Client/WSClient 使用静默 logger，EventDispatcher 仍使用 SDK 默认日志。Feishu.start 校验 App ID 格式后等待 onReady，首次连接最多等待 30 秒；SDK 启动拒绝、onError 或超时均关闭连接并拒绝启动。main 仅在就绪且未收到退出信号后记录 AgentBridge started。运行期间的终止性 onError 记录固定脱敏错误，关闭连接，触发 main 停机并将退出码设为 1；Compose 可据此重启。可恢复断线由 SDK 重连，并记录重连中/已恢复日志。stop 会拒绝尚未完成的启动等待，关闭后的迟到就绪回调被忽略。就绪仅证明 WS 已连接，不证明应用消息权限及事件订阅正确，仍需实际收发验收。
+飞书 Client/WSClient 使用静默 logger，EventDispatcher 仍使用 SDK 默认日志。Feishu.start 校验 App ID 格式后等待 onReady，首次连接最多等待 30 秒；SDK 启动拒绝、onError 或超时均关闭连接并拒绝启动。main 仅在就绪且未收到退出信号后记录 AgentBridge started。运行期间的终止性 onError 记录固定脱敏错误，关闭连接，触发 main 停机并将退出码设为 1；Compose 可据此重启。可恢复断线由 SDK 重连，并记录重连中/已恢复日志；重连中持续超过 FEISHU_DISCONNECT_LIMIT_MS 时看门狗主动停机退出。stop 会拒绝尚未完成的启动等待，关闭后的迟到就绪回调被忽略。就绪仅证明 WS 已连接，不证明应用消息权限及事件订阅正确，仍需实际收发验收。
 
 ## 配置契约
 
@@ -292,6 +292,7 @@ CardKit 创建或正文更新失败，或卡片引用发送被 API 明确永久�
 | CLAUDE_RUNTIME_CONFIG | 可选 JSON 文件路径，支持 mcpServers/maxTurns/maxBudgetUsd；相对工作区解析，Compose 显式映射；不回显凭据 |
 | CANCEL_GRACE_MS | 默认 5,000；范围 100–30,000；两份 Compose 显式透传 |
 | QUEUE_PER_SESSION_LIMIT | 单会话等待队列上限，默认 5；范围 1–20；超出时本条不接收且消费去重键；两份 Compose 显式映射 |
+| FEISHU_DISCONNECT_LIMIT_MS | 飞书长连接停留在重连中的上限，默认 600000（10 分钟）；范围 60000–3600000；超过后服务主动退出交给部署环境重启；两份 Compose 显式映射 |
 | ANTHROPIC_BASE_URL | 选填 HTTP(S) 网关基址。缺失或为空白时交由 Claude 解析路由，非空但格式错误时拒绝启动 |
 | ANTHROPIC_AUTH_TOKEN / ANTHROPIC_API_KEY | Bridge 不校验是否设置；按网关选择 Bearer 或 x-api-key 凭证 |
 | ANTHROPIC_MODEL | Bridge 不校验是否设置；部署时填写网关可用的主模型 ID |

@@ -67,6 +67,10 @@ export class Feishu implements Channel {
   private closed = true;
   private pendingStart?: { resolve(): void; reject(error: Error): void };
   private onFatal?: () => void;
+  /** 断开计时的起点；undefined 表示连接就绪。 */
+  private disconnectedSince?: number;
+  private disconnectLimitMs = 600000;
+  private watchdog?: ReturnType<typeof setInterval>;
   private readonly replies: FeishuReplies;
   constructor(appId: string, appSecret: string, bot: string, log: Logger) {
     this.appId = appId; this.bot = bot; this.log = log;
@@ -119,11 +123,20 @@ export class Feishu implements Channel {
     this.ws = new lark.WSClient({ ...options,
       onReady: () => {
         if (this.closed) return;
+        this.disconnectedSince = undefined;
         this.pendingStart?.resolve(); this.pendingStart = undefined;
       },
       onError: () => this.connectionFailed(),
-      onReconnecting: () => { if (!this.closed) this.log.warn('Feishu reconnecting'); },
-      onReconnected: () => { if (!this.closed) this.log.info('Feishu reconnected'); },
+      onReconnecting: () => {
+        if (this.closed) return;
+        this.disconnectedSince ??= Date.now();
+        this.log.warn('Feishu reconnecting');
+      },
+      onReconnected: () => {
+        if (this.closed) return;
+        this.disconnectedSince = undefined;
+        this.log.info('Feishu reconnected');
+      },
     });
   }
   private connectionFailed() {
@@ -137,7 +150,7 @@ export class Feishu implements Channel {
     else fatal?.();
   }
   async start(handle: (m: Inbound) => Promise<void>,
-    options: { onFatal?: () => void; timeoutMs?: number } = {}) {
+    options: { onFatal?: () => void; timeoutMs?: number; disconnectLimitMs?: number } = {}) {
     if (!this.closed) throw new Error('Feishu already started');
     if (!feishuAppIdSchema.safeParse(this.appId).success) throw new Error('Invalid Feishu app ID');
     const dispatcher = new lark.EventDispatcher({}).register({
@@ -148,6 +161,10 @@ export class Feishu implements Channel {
       },
     });
     this.closed = false; this.onFatal = options.onFatal;
+    this.disconnectLimitMs = options.disconnectLimitMs ?? 600000;
+    // 看门狗：SDK 长时间停留在重连中而没有 onError 时，主动退出交给部署环境重启。
+    this.watchdog = setInterval(() => this.checkConnection(), 30000);
+    this.watchdog.unref?.();
     const ready = new Promise<void>((resolve, reject) => { this.pendingStart = { resolve, reject }; });
     const deadline = setTimeout(() => this.connectionFailed(), options.timeoutMs ?? 30000);
     try {
@@ -155,8 +172,19 @@ export class Feishu implements Channel {
       await ready;
     } finally { clearTimeout(deadline); }
   }
+  /** 看门狗的判定；时间可注入以便测试。 */
+  checkConnection(now = Date.now()) {
+    if (this.closed || this.disconnectedSince === undefined) return;
+    if (now - this.disconnectedSince < this.disconnectLimitMs) return;
+    this.log.warn({ stage: 'feishu-watchdog' }, 'Feishu reconnecting exceeded the disconnect limit');
+    const fatal = this.onFatal;
+    this.stop();
+    fatal?.();
+  }
   stop() {
     this.closed = true; this.onFatal = undefined;
+    if (this.watchdog) { clearInterval(this.watchdog); this.watchdog = undefined; }
+    this.disconnectedSince = undefined;
     this.pendingStart?.reject(new Error('Feishu connection stopped')); this.pendingStart = undefined;
     this.ws.close({ force: true });
   }
