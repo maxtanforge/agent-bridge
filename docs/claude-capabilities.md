@@ -82,7 +82,7 @@ maxTurns 和 maxBudgetUsd 交由原生运行时执行。费用是 Claude 的估�
 
 ## 仍需单独接入或验收
 
-Bridge 在同一任务内跟踪 Claude 原生的后台子 Agent 和后台命令。适配器通过 ACP 转发 Claude SDK 的任务启动、终态和会话空闲事件。主回复可先显示，后台活动和后续汇总结束后才关闭运行时。后台工作受原任务时限约束，状态可通过 `/status` 查询，`/bg` 可查看并单独停止其中一个后台任务（`_session/async_task/stop`），`/cancel` 取消整个任务。会话 fork、检查点恢复、结构化 JSON 结果专用展示、worktree 并行及插件安装管理尚未提供 Bridge 命令。
+Bridge 在同一任务内跟踪 Claude 原生的后台子 Agent 和后台命令。适配器通过 ACP 转发 Claude SDK 的任务启动、终态和会话空闲事件。主回复可先显示，后台活动和后续汇总结束后才关闭运行时。后台工作受原任务时限约束，状态可通过 `/status` 查询，`/bg` 可查看并单独停止其中一个后台任务（`_session/async_task/stop`），`/cancel` 取消整个任务。已知限制：Bridge 声明了 AIR `asyncTasks` 能力后，Adapter 会以 `session/update` 推送 `async_task_*` 更新，而当前 ACP SDK 的 schema 尚不认识这些更新类型，客户端会丢弃并输出一行 `-32602` 日志；功能不受影响（列表来自原始 SDK 消息旁路），SDK 收编这些类型后噪音消失。会话 fork、检查点恢复、结构化 JSON 结果专用展示、worktree 并行及插件安装管理尚未提供 Bridge 命令。
 
 原生子 Agent 可由 Claude 使用，其父任务内的工具事件按运行时提供的内容展示；没有开启多个 Bridge 任务并发写共享工作区。自动上下文压缩由 Claude 管理；用户可将运行时公布的 `/compact` 作为普通任务提交，它可能产生模型调用。
 

@@ -67,6 +67,15 @@ export class Store {
     // 中断标记先刷新 at，随后的按期清理不会删除刚被标记的等待项。
     this.sweepExpired(retentionMs);
   }
+  /** 启动保留期的定时清理；返回停止函数。定时与失败回调可注入，供测试与停机使用。 */
+  scheduleSweep(retentionMs: number, intervalMs: number = 24 * 60 * 60 * 1000, onFailed?: (error: unknown) => void): () => void {
+    const timer = setInterval(() => {
+      try { this.sweepExpired(retentionMs); }
+      catch (error) { onFailed?.(error); }
+    }, intervalMs);
+    timer.unref?.();
+    return () => clearInterval(timer);
+  }
   /** 按保留期清理过期行：构造时执行一次，运行期间由入口的定时器重复调用。
    *  tasks/results 以最后一次状态变更时间为准；results 不含时间列，随任务行或孤儿清理。 */
   sweepExpired(retentionMs: number = DefaultDataRetentionMs, now: number = Date.now()) {

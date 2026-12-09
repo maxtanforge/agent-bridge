@@ -317,3 +317,22 @@ test('task prompts are stored and references resolve to failed tasks for retry',
     assert.equal(db.resultForTask('owner', '11111111')?.task, '11111111-aaaa-4bbb-8ccc-000000000001');
   } finally { db.close(); }
 });
+
+test('the scheduled sweep runs on its interval and stops when cancelled', async t => {
+  t.mock.timers.enable({ apis: ['setInterval'] });
+  const db = new Store(':memory:', 30 * day);
+  const failures: unknown[] = [];
+  try {
+    db.accept('old-sweep', 'owner', 'm-old');
+    db.db.prepare('UPDATE tasks SET at=? WHERE id=?').run(Date.now() - 31 * day, 'old-sweep');
+    const stop = db.scheduleSweep(30 * day, 1000, e => failures.push(e));
+    t.mock.timers.tick(1000);
+    assert.equal(db.db.prepare('SELECT count(*) AS n FROM tasks').get()!.n, 0, 'the interval sweep removed the expired row');
+    db.accept('kept', 'owner', 'm-kept');
+    db.db.prepare('UPDATE tasks SET at=? WHERE id=?').run(Date.now() - 31 * day, 'kept');
+    stop();
+    t.mock.timers.tick(5000);
+    assert.equal(db.db.prepare('SELECT count(*) AS n FROM tasks').get()!.n, 1, 'a stopped sweep does nothing');
+    assert.equal(failures.length, 0);
+  } finally { db.close(); }
+});
