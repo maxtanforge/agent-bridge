@@ -4,6 +4,14 @@ Release Please 根据 Conventional Commits 在发布 PR 中维护此文件，版
 
 首个版本为 `package.json` 中的 `0.1.0`，对应 Git 标签 `v0.1.0` 和镜像标签 `0.1.0`。以下为接入版本管理时的能力记录，正式发布条目由 Release Please 在发布 PR 中生成。
 
+## [0.6.1](https://github.com/maxtanforge/agent-bridge/compare/v0.6.0...v0.6.1) (2026-12-09)
+
+
+### Bug Fixes
+
+* **docker:** make managed-settings readable for the node user ([2e2726f](https://github.com/maxtanforge/agent-bridge/commit/2e2726fdc23040279b0bec10c8f8360af287055f))
+* **docker:** make managed-settings readable for the node user ([74fc2a7](https://github.com/maxtanforge/agent-bridge/commit/74fc2a7c066b1018372bdcb9f2d0c1578ab6bd5d))
+
 ## [0.6.0](https://github.com/maxtanforge/agent-bridge/compare/v0.5.5...v0.6.0) (2026-12-09)
 
 
