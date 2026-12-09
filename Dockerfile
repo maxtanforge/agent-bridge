@@ -30,6 +30,10 @@ COPY --from=production-dependencies /app/node_modules ./node_modules
 COPY --from=build /app/package.json ./package.json
 COPY --from=build /app/dist ./dist
 COPY --chmod=0644 src/claude-attribution.json /etc/claude-code/managed-settings.d/10-agentbridge-attribution.json
+# BuildKit 会把 --chmod 应用到隐式创建的目录上：目录 0644 无执行位，node 用户 scandir 报 EACCES，
+# CLI 非交互启动读到 managed settings 不可读即退出，所有任务在 session/new 失败。这里显式修正。
+RUN chmod 0755 /etc/claude-code /etc/claude-code/managed-settings.d \
+    && chmod 0644 /etc/claude-code/managed-settings.d/10-agentbridge-attribution.json
 RUN mkdir -p /data/bridge /data/workspace /data/claude \
     && chown -R node:node /data
 ENV NODE_ENV=production HOME=/home/node AGENTBRIDGE_DATA_DIR=/data \
