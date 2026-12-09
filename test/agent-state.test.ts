@@ -63,3 +63,22 @@ test('commands and configuration are discovered, not invented, and lists are bou
   assert.ok(state.tools.size <= 30);
   assert.match(state.toolsText(), /Tool 149/);
 });
+
+test('a notice explains silence only while no tool or plan is active', () => {
+  const state = new AgentState();
+  state.apply({ type: 'update', update: { sessionUpdate: 'notice', title: 'Retrying API request', severity: 'warning' } });
+  assert.match(state.activityText(), /提示：Retrying API request/);
+  state.apply({ type: 'update', update: { sessionUpdate: 'tool_call', toolCallId: 't', title: 'Bash', status: 'in_progress' } });
+  assert.doesNotMatch(state.activityText(), /提示/);
+  assert.match(state.activityText(), /正在执行工具/);
+  state.apply({ type: 'update', update: { sessionUpdate: 'notice', title: 'MCP server failed to start', severity: 'error' } });
+  assert.match(state.activityText(), /正在执行工具/);
+});
+
+test('a notice keeps its description in the activity line', () => {
+  const state = new AgentState();
+  state.apply({ type: 'update', update: { sessionUpdate: 'notice', title: 'Retrying API request', severity: 'warning',
+    description: 'HTTP 529 (overloaded). Next attempt in 8s.' } });
+  assert.match(state.activityText(), /Retrying API request/);
+  assert.match(state.activityText(), /HTTP 529/);
+});

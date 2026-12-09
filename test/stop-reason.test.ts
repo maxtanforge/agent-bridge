@@ -80,3 +80,11 @@ test('explicit cancellation wins even when the runtime subsequently returns a li
     assert.equal(db.taskStatus(result.task), 'cancelled'); assert.match(result.text, /取消/);
   } finally { finish?.(); await bridge.stop(); db.close(); }
 });
+
+test('claude failure text suggests recovery based on the reported actions', async () => {
+  const { claudeFailureText } = await import('../src/task.ts');
+  assert.match(claudeFailureText('rate_limited', 'Usage limit reached', 'Resets at 17:00', ['retry']), /重新发送/);
+  assert.match(claudeFailureText('auth_required', 'Signed out', undefined, ['login']), /凭证/);
+  assert.match(claudeFailureText('context_exhausted', undefined, undefined, ['new_session']), /\/new/);
+  assert.doesNotMatch(claudeFailureText('overloaded', undefined, undefined, []), /重新发送|\/new|凭证/);
+});

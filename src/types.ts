@@ -45,12 +45,16 @@ export interface TaskReply {
 }
 
 /** Bridge 对消息渠道的依赖；生产实现见 feishu.ts，测试以内联替身满足。 */
-export type PromptAttachment = { type: 'image'; data: string; mimeType: string } | { type: 'text'; text: string };
+export type PromptAttachment = { type: 'image'; data: string; mimeType: string } | { type: 'text'; text: string }
+  /** PDF 走 ACP 的 resource 内容块（base64 blob），由 Adapter 转成 document 块发给 Claude。 */
+  | { type: 'resource'; resource: { uri: string; mimeType: 'application/pdf'; blob: string } };
 export interface Channel {
   question?(message: Inbound, text: string, questionId: string, signal?: AbortSignal): Promise<string | undefined>;
   prepare?(message: Inbound, signal: AbortSignal): Promise<PromptAttachment[]>;
   /** 发送富文本消息（自动分片）；signal 中止后停止发送剩余分片。 */
   send(message: Inbound, text: string, signal?: AbortSignal): Promise<void>;
+  /** 把工作区里的一个文件上传并以图片或文件消息回传到原消息；需要渠道支持。 */
+  sendFile?(message: Inbound, file: { name: string; data: Buffer }, signal?: AbortSignal): Promise<void>;
   /** 流式任务回复；实现负责 CardKit 卡片生命周期与富文本降级。 */
   task?(message: Inbound, reply: TaskReply, signal?: AbortSignal): Promise<void>;
   /** 任务结束后清理渠道侧状态（如关闭未完成的流式卡片）。 */
@@ -63,9 +67,12 @@ export interface Channel {
 
 /** Bridge 对 ACP 运行时的依赖；生产实现见 runtime.ts，测试以替身满足。 */
 export type BackgroundStatus = 'running' | 'completed' | 'failed' | 'stopped';
-export type BackgroundActivity = Record<BackgroundStatus, number> & { items: { title: string; status: BackgroundStatus }[] };
+export type BackgroundActivity = Record<BackgroundStatus, number> & { items: { title: string; status: BackgroundStatus; id?: string; canStop?: boolean }[] };
+/** 一轮 prompt 的 token 用量；来源为 prompt 响应的 usage / _meta.quota。 */
+export type TurnUsage = { inputTokens: number; cachedInputTokens: number; cachedWriteTokens: number; outputTokens: number };
 export type RuntimeEvent = { type: 'capabilities'; steering: boolean; image: boolean; [key: string]: unknown }
   | { type: 'background'; activity: BackgroundActivity }
+  | { type: 'usage'; usage: TurnUsage }
   | { type: 'update'; update: Record<string, unknown> } | { type: 'config'; options: unknown[] };
 export interface AgentQuestion { sessionId: string; message: string; requestedSchema: { type: 'object'; properties: Record<string, unknown>; required?: string[] } }
 export interface QuestionAnswer { action: 'accept' | 'decline' | 'cancel'; content?: Record<string, string | number | boolean | string[]> }
@@ -86,6 +93,8 @@ export interface Runtime {
   open(oldSessionId: string | undefined, onProgress: (text: string) => void,
     onPermission: (request: RequestPermissionRequest) => Promise<RequestPermissionResponse>, signal?: AbortSignal, hooks?: RuntimeHooks): Promise<string>;
   steer?(session: string, text: string, attachments?: PromptAttachment[]): Promise<'injected' | 'promptRequired'>;
+  /** 单独停止一个后台任务（AIR asyncTasks 扩展）；不取消父 prompt。 */
+  stopAsyncTask?(session: string, asyncTaskId: string): Promise<boolean>;
   /** 在已建立会话上执行一轮 prompt，等整轮结束并返回 stopReason。 */
   prompt(session: string, text: string, attachments?: PromptAttachment[]): Promise<string>;
   /** 通知 Agent 取消当前执行；不等待确认，超时由 stop() 强制清理兜底。 */

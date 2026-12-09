@@ -15,7 +15,8 @@ test('locked Claude adapter negotiates ACP on Node 26 without model calls', asyn
   child.on('exit', () => connection.close());
   try {
     const result = await connection.agent.request('initialize', { protocolVersion: PROTOCOL_VERSION, clientCapabilities: {} },
-      { cancellationSignal: AbortSignal.timeout(10000), stopWaitingOnCancel: true });
+      // Same 30s protocol-startup budget the runtime enforces (src/runtime.ts opts()).
+      { cancellationSignal: AbortSignal.timeout(30000), stopWaitingOnCancel: true });
     assert.equal(result.protocolVersion, PROTOCOL_VERSION);
     assert.equal(typeof result.agentCapabilities, 'object');
   } finally { connection.close(); child.kill(); }

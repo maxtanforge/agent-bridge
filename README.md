@@ -45,7 +45,7 @@ pnpm test
 
 ## 运行边界
 
-重启后旧运行任务标记 interrupted，不重放任务；会话仅在 Agent 声明支持并成功 load 时恢复。用户上下文隔离不等于文件隔离：所有白名单用户都必须有权访问固定项目。
+重启后旧运行任务标记 interrupted，不重放任务；会话仅在 Agent 声明支持并成功 resume/load 时恢复。用户上下文隔离不等于文件隔离：所有白名单用户都必须有权访问固定项目。
 
 Claude ACP 默认使用 bypassPermissions 免审批执行模式，可通过 `/mode plan` 显式选择计划模式。Bridge 不提供客户端文件/终端 ACP 能力，读写和命令由 Agent 自身工具执行；cwd 不是沙箱，单容器中的 Bridge 与 Agent 不是强隔离安全边界，白名单用户可在容器用户权限内直接读写文件和执行命令。
 

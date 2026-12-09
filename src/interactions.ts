@@ -158,13 +158,20 @@ export class Interactions {
     if (pending.length > 1) return '当前有多个提问请求，请用 /questions 查看，再用 /answer <编号> <回答> 指定一个；本条未加入任务队列。';
     return this.answer(key, pending[0][0], input);
   }
-  ask(key: string, question: AgentQuestion, signal: AbortSignal | undefined, notify: Notify): Promise<QuestionAnswer> {
+  ask(key: string, question: AgentQuestion, signal: AbortSignal | undefined, notify: Notify,
+    options?: { timeoutText?: string }): Promise<QuestionAnswer> {
     const entries = Object.entries(question.requestedSchema.properties);
     if (signal?.aborted || this.pending.size >= 8 || entries.length > 20 || !entries.length || JSON.stringify(question).length > 32000 || entries.some(([k, s]) => ['__proto__', 'constructor', 'prototype'].includes(k) || !supported(object(s)))) return Promise.resolve({ action: 'cancel' });
     const id = randomUUID();
+    const timeoutText = options?.timeoutText ?? '等待回答已超时（10 分钟），Claude 已继续处理。';
     return new Promise(resolve => {
       const abort = () => settle({ action: 'cancel' });
-      const timer = setTimeout(abort, 10 * 60 * 1000); timer.unref?.();
+      const timer = setTimeout(() => {
+        settle({ action: 'cancel' });
+        // 登记超时通知的父消息关联：问题已删除，迟到回复解析到墓碑并被拦截，
+        // 不会悄悄变成新任务或当前任务的引导。
+        void this.notify(key, id, timeoutText, notify).catch(() => {});
+      }, 10 * 60 * 1000); timer.unref?.();
       const settle = (answer: QuestionAnswer) => {
         if (!this.pending.delete(id)) return;
         clearTimeout(timer); signal?.removeEventListener('abort', abort); resolve(answer);

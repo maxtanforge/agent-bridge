@@ -10,6 +10,7 @@ import { Bridge } from './bridge.ts';
 import { accessSync, constants, mkdirSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { errorFacts, StartupStorageError } from './diagnostics.ts';
+import { TaskLimits } from './task.ts';
 import { dirname, join, resolve } from 'node:path';
 import { resolveFeishu, SetupError } from './bootstrap.ts';
 import { createSetupServices } from './feishu-registration.ts';
@@ -78,9 +79,10 @@ async function main() {
     startup.signal.throwIfAborted();
     if (checkOnly) {
       // Adapter 自身的 --version 不会加载 Claude，--cli 才会将版本参数转发给原生二进制。
+      // 与 runtime 的 30 秒协议启动预算一致：CLI 2.1.328+ 冷启动可能超过 10 秒。
       const probe = spawnSync(process.execPath, [runtime.entry, '--cli', '--version'], {
         cwd, env: { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot },
-        stdio: 'ignore', timeout: 10000, killSignal: 'SIGKILL', windowsHide: true,
+        stdio: 'ignore', timeout: 30000, killSignal: 'SIGKILL', windowsHide: true,
       });
       if (probe.error || probe.status !== 0) throw new SetupError('Claude native CLI check failed; verify installation of the platform-specific dependency.');
       log.info('Configuration and runtime dependency check passed');
@@ -94,22 +96,28 @@ async function main() {
     } catch (error) {
       throw new StartupStorageError('database', databasePath === ':memory:' ? databasePath : resolve(databasePath), error);
     }
-    cleanup = async () => { await runtime.stop(); db.close(); };
+    // 运行期间按固定间隔重复保留期清理；失败只记录，下次间隔再试。
+    const stopSweep = db.scheduleSweep(c.DATA_RETENTION_MS, TaskLimits.RetentionSweepMs,
+      error => log.error({ ...errorFacts(error), stage: 'retention-sweep' }, 'Retention sweep failed'));
     const channel = new Feishu(c.FEISHU_APP_ID, c.FEISHU_APP_SECRET, c.FEISHU_BOT_OPEN_ID, log);
     const bridge = new Bridge(db, runtime, channel, {
       users: c.ALLOWED_USERS, admins: c.ADMIN_USERS, workspace: cwd, taskTimeout: c.TASK_TIMEOUT_MS, cancelGrace: c.CANCEL_GRACE_MS,
       replyMode: c.TASK_REPLY_MODE,
       backgroundNoticeMs: c.TASK_BACKGROUND_NOTICE_MS,
       sessionIdleMs: c.SESSION_IDLE_TIMEOUT_MS,
+      queuePerSessionLimit: c.QUEUE_PER_SESSION_LIMIT,
       onFatal,
     }, log);
+    // 唯一的停机出口：停飞书、清任务、停扫表计时器，最后关库（不重复赋值 cleanup）。
     cleanup = async () => {
       channel.stop();
       try { await bridge.stop(); }
-      finally { db.close(); }
+      finally { stopSweep(); db.close(); }
     };
-    await channel.start(m => bridge.handle(m), { onFatal });
+    await channel.start(m => bridge.handle(m), { onFatal, disconnectLimitMs: c.FEISHU_DISCONNECT_LIMIT_MS });
     startup.signal.throwIfAborted();
+    // 预热 Adapter：失败只记录，不影响服务启动；首个任务按需冷启动。
+    void runtime.preheat().catch(error => log.warn({ ...errorFacts(error), stage: 'preheat' }, 'Adapter preheat failed; the first task will start it on demand'));
     log.info({ version }, 'AgentBridge started');
   } catch (error) {
     if (closing && startup.signal.aborted) return;

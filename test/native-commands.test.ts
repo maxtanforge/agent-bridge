@@ -3,11 +3,11 @@ import assert from 'node:assert/strict';
 import { setImmediate as nextTurn } from 'node:timers/promises';
 import { Bridge } from '../src/bridge.ts';
 import { Store } from '../src/store.ts';
-import { SessionRestoreError } from '../src/runtime.ts';
+import { PreferenceUnavailableError, SessionRestoreError } from '../src/runtime.ts';
 import type { Inbound, Runtime, RuntimeHooks } from '../src/types.ts';
 
 const message: Inbound = { account: 'a', chat: 'c', thread: 't', user: 'u', id: 'work', text: 'work' };
-function fixture() {
+function fixture(admins: string[] = []) {
   const db = new Store(':memory:'); const sent: string[] = []; const steered: string[] = [];
   let hooks: RuntimeHooks; let finish!: () => void; let prompts = 0;
   const runtime: Runtime = { async open(_old, _text, _permission, _signal, h) {
@@ -16,7 +16,7 @@ function fixture() {
     return 'native';
   }, async prompt() { prompts++; await new Promise<void>(r => { finish = r; }); return 'end_turn'; },
   async steer(_session, text) { steered.push(text); return 'injected'; }, async cancel() { finish?.(); }, async stop() { finish?.(); } };
-  const bridge = new Bridge(db, runtime, { async send(_m, text) { sent.push(text); } }, { users: ['u', 'v'], admins: [], workspace: 'w', taskTimeout: 10000, cancelGrace: 10, queueLimit: 1 });
+  const bridge = new Bridge(db, runtime, { async send(_m, text) { sent.push(text); } }, { users: ['u', 'v', ...admins], admins, workspace: 'w', taskTimeout: 10000, cancelGrace: 10, queueLimit: 1 });
   let counter = 0;
   return { db, bridge, sent, runtime, steered, hooks: () => hooks, prompts: () => prompts,
     command: (text: string, user = 'u') => bridge.handle({ ...message, id: `cmd-${++counter}`, text, user }),
@@ -414,5 +414,171 @@ test('attachments are prepared only when authorized work executes, never for rej
     await f.bridge.handle({ ...message, id: 'queued-file', text: '/queue work', attachment });
     await f.command('/cancel all'); f.finish(); await run;
     assert.deepEqual(prepared, ['work']);
+  } finally { await f.close(); }
+});
+
+test('model and effort preferences validate against the negotiated options when available', async () => {
+  const f = fixture(); const running = f.bridge.handle(message);
+  try {
+    await nextTurn();
+    f.hooks().onEvent?.({ type: 'config', options: [
+      { id: 'model', name: 'Model', category: 'model', type: 'select', currentValue: 'm1', options: [
+        { value: 'm1', name: 'M1', _meta: { jetbrains: { air: { version: 1, reasoningEfforts: { values: ['high', 'xhigh'], recommended: 'high' } } } } },
+        { value: 'm2', name: 'M2' },
+      ] },
+      { id: 'effort', name: 'Effort', category: 'thought_level', type: 'select', currentValue: 'high', options: [{ value: 'high', name: 'High' }, { value: 'xhigh', name: 'Xhigh' }] },
+    ] });
+    f.finish(); await running;
+    await f.command('/model bogus-model');
+    assert.match(f.sent.at(-1)!, /m1、m2/);
+    assert.equal(f.db.preferences(f.bridge.key(message)).model, undefined);
+    await f.command('/effort low');
+    assert.match(f.sent.at(-1)!, /high、xhigh/);
+    assert.equal(f.db.preferences(f.bridge.key(message)).effort, undefined);
+    await f.command('/effort xhigh');
+    assert.equal(f.db.preferences(f.bridge.key(message)).effort, 'xhigh');
+    // A model without per-model efforts falls back to the effort option's own values.
+    await f.command('/model m2');
+    assert.equal(f.db.preferences(f.bridge.key(message)).model, 'm2');
+    await f.command('/effort low');
+    assert.match(f.sent.at(-1)!, /high、xhigh/);
+  } finally { await f.close(); }
+});
+
+test('preferences without a negotiated snapshot still save and run', async () => {
+  const f = fixture();
+  await f.command('/model whatever-model');
+  assert.match(f.sent.at(-1)!, /已保存/);
+  assert.equal(f.db.preferences(f.bridge.key(message)).model, 'whatever-model');
+  await f.close();
+});
+
+test('an unsupported saved preference fails with the offending value and the fix command', async () => {
+  const f = fixture();
+  f.runtime.open = async () => { throw new PreferenceUnavailableError('model', 'bogus-model'); };
+  await f.bridge.handle({ ...message, id: 'run-1', text: 'go' });
+  assert.match(f.sent.at(-1)!, /bogus-model/);
+  assert.match(f.sent.at(-1)!, /\/model default/);
+  await f.close();
+});
+
+test('/sessions numbers entries and /resume accepts sequence numbers and unique prefixes', async () => {
+  const f = fixture();
+  const key = f.bridge.key(message);
+  f.db.saveSession(key, '11111111-aaaa-4bbb-8ccc-111111111111');
+  f.db.saveSession(key, '22222222-aaaa-4bbb-8ccc-222222222222');
+  await f.command('/sessions');
+  const listing = f.sent.at(-1)!;
+  assert.match(listing, /1\.\s+22222222-aaaa-4bbb-8ccc-222222222222/);
+  assert.match(listing, /2\.\s+11111111-aaaa-4bbb-8ccc-111111111111/);
+  assert.doesNotMatch(listing, /\/resume <会话编号>/);
+  await f.command('/resume 1');
+  assert.match(f.sent.at(-1)!, /已选择历史会话/);
+  assert.equal(f.db.session(key), '22222222-aaaa-4bbb-8ccc-222222222222');
+  await f.command('/resume 11111111');
+  assert.match(f.sent.at(-1)!, /已选择历史会话/);
+  assert.equal(f.db.session(key), '11111111-aaaa-4bbb-8ccc-111111111111');
+  f.db.saveSession(key, '11112222-aaaa-4bbb-8ccc-333333333333');
+  await f.command('/resume 1111');
+  assert.match(f.sent.at(-1)!, /多个会话|不唯一|前缀/);
+  await f.command('/resume 99999999');
+  assert.match(f.sent.at(-1)!, /不存在/);
+  await f.command('/resume 0');
+  assert.match(f.sent.at(-1)!, /不存在/);
+  await f.command('/resume 4');
+  assert.match(f.sent.at(-1)!, /不存在/);
+});
+
+test('usage events accumulate into task_usage and /stats stays admin-only', async () => {
+  const f = fixture(['admin']); const running = f.bridge.handle(message);
+  try {
+    await nextTurn();
+    f.hooks().onEvent?.({ type: 'usage', usage: { inputTokens: 100, cachedInputTokens: 50, cachedWriteTokens: 10, outputTokens: 20 } });
+    f.hooks().onEvent?.({ type: 'usage', usage: { inputTokens: 30, cachedInputTokens: 0, cachedWriteTokens: 0, outputTokens: 5 } });
+    f.hooks().onEvent?.({ type: 'update', update: { sessionUpdate: 'usage_update', used: 5000, size: 100000, cost: { amount: 0.25, currency: 'USD' } } });
+    f.finish(); await running;
+    const row = f.db.lastUsage(f.bridge.key(message))!;
+    assert.equal(row.inputTokens, 130, 'usage accumulates across prompts');
+    assert.equal(row.outputTokens, 25);
+    assert.equal(row.costUsd, 0.25);
+    assert.equal(row.contextUsed, 5000);
+    await f.command('/stats', 'v');
+    assert.match(f.sent.at(-1)!, /管理员/);
+    await f.command('/stats', 'admin');
+    console.log('DEBUG admins:', JSON.stringify((f.bridge as any).options.admins), 'port admin says:', (f.bridge as any).features.ports.admin({ ...message, user: 'admin' }), 'rows:', JSON.stringify(f.db.usageByUser()));
+    assert.match(f.sent.at(-1)!, /u：/);
+  } finally { await f.close(); }
+});
+
+test('/usage falls back to the persisted record when no live state exists', async () => {
+  const f = fixture();
+  const key = f.bridge.key(message);
+  f.db.accept('usage-task', key, 'm-usage');
+  f.db.recordUsage('usage-task', { inputTokens: 123, cachedInputTokens: 4, cachedWriteTokens: 5, outputTokens: 6 });
+  await f.command('/usage');
+  assert.match(f.sent.at(-1)!, /123/);
+  assert.match(f.sent.at(-1)!, /网关账单|以网关/);
+  await f.close();
+});
+
+test('tool activity writes a throttled progress snapshot on the task row', async () => {
+  const f = fixture(); const running = f.bridge.handle(message);
+  try {
+    await nextTurn();
+    f.hooks().onEvent?.({ type: 'update', update: { sessionUpdate: 'tool_call', toolCallId: 't1', title: 'Running tests', status: 'in_progress' } });
+    f.finish(); await running;
+    const progress = f.db.db.prepare('SELECT progress FROM tasks WHERE session=?').get(f.bridge.key(message)) as { progress: string | null };
+    assert.ok(progress.progress, 'a progress snapshot exists');
+    const snapshot = JSON.parse(progress.progress!);
+    assert.ok(snapshot.tools.some((t: { title: string }) => t.title === 'Running tests'));
+  } finally { await f.close(); }
+});
+
+test('/bg lists and stops background tasks for the running task only', async () => {
+  const f = fixture(); const stopped: string[] = [];
+  (f.runtime as { stopAsyncTask?: (s: string, id: string) => Promise<boolean> }).stopAsyncTask
+    = async (_s, id) => { stopped.push(id); return true; };
+  const running = f.bridge.handle(message);
+  try {
+    await nextTurn();
+    f.hooks().onEvent?.({ type: 'background', activity: { running: 1, completed: 1, failed: 0, stopped: 0,
+      items: [{ id: 'at-1', title: 'Build the docs', status: 'completed' as const, canStop: true },
+        { id: 'at-2', title: 'Monitor loop', status: 'running' as const, canStop: false }] } });
+    await f.command('/bg');
+    assert.match(f.sent.at(-1)!, /1\. Build the docs：已完成/);
+    assert.match(f.sent.at(-1)!, /2\. Monitor loop：运行中（不可单独停止）/);
+    await f.command('/bg stop 2');
+    assert.match(f.sent.at(-1)!, /不支持单独停止/);
+    await f.command('/bg stop 1');
+    assert.deepEqual(stopped, ['at-1']);
+    assert.match(f.sent.at(-1)!, /已请求停止/);
+    f.finish(); await running;
+    await f.command('/bg');
+    assert.match(f.sent.at(-1)!, /没有正在执行的任务/);
+  } finally { await f.close(); }
+});
+
+test('/tasks lists recent tasks and /retry reruns a failed prompt as a new task', async () => {
+  const f = fixture(); const seen: string[] = [];
+  const open = f.runtime.open;
+  f.runtime.open = async (old, _u, _p, _s, h) => { const s = await open(old, _u, _p, _s, h); seen.push(s); return s; };
+  try {
+    // 第一次任务失败，留下可重试的记录。
+    f.runtime.prompt = async () => 'refusal';
+    await f.bridge.handle({ ...message, id: 'run-1', text: '帮我发布' });
+    await f.command('/tasks');
+    assert.match(f.sent.at(-1)!, /帮我发布/);
+    assert.match(f.sent.at(-1)!, /失败/);
+    const shortId = /([0-9a-f]{8})/.exec(f.sent.at(-1)!)?.[1];
+    assert.ok(shortId, 'the listing shows a short id');
+    // 用短编号重试：新任务携带原 prompt；空闲时直接执行，结果即回执。
+    const prompts: string[] = [];
+    f.runtime.prompt = async (_s, text) => { prompts.push(text); return 'end_turn'; };
+    await f.command(`/retry ${shortId}`);
+    assert.deepEqual(prompts, ['帮我发布']);
+    await new Promise(r => setTimeout(r, 20));
+    // 原任务仍是失败状态：可以再次重试；完成态的拒绝在 Store 层覆盖。
+    await f.command(`/retry ${shortId}`);
+    assert.deepEqual(prompts, ['帮我发布', '帮我发布']);
   } finally { await f.close(); }
 });

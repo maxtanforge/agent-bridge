@@ -28,7 +28,10 @@ test('native setup forwards scoped commands, config preferences, plan mode and M
     assert.equal(result.setup.mcpServers[0].name, 'local');
     assert.equal(result.setup._meta.claudeCode.options.maxTurns, 12);
     assert.equal(result.setup._meta.claudeCode.options.maxBudgetUsd, 3.5);
-    assert.equal(result.capabilities.elicitation, undefined);
+    // Form elicitation is advertised unconditionally so a preheated connection
+    // can serve a first task that asks questions; without onQuestion the
+    // runtime still cancels every request at arrival.
+    assert.deepEqual(result.capabilities.elicitation, { form: {} });
     assert.ok(events.some(e => e.update?.sessionUpdate === 'plan'));
   } finally {
     await rt.stop();
@@ -189,6 +192,40 @@ test('old adapters reject images before prompt', async () => {
   }
 });
 
+test('notices are forwarded as updates and the capability is advertised', async () => {
+  const rt = new AcpRuntime(process.cwd(), fixture);
+  const events: any[] = [];
+  let text = '';
+  try {
+    const s = await rt.open(undefined, c => text += c, permission, undefined, { onEvent: e => events.push(e) });
+    await rt.prompt(s, 'notice');
+    assert.ok(events.some(e => e.type === 'update' && e.update?.sessionUpdate === 'notice'
+      && e.update.title === 'Retrying API request'), JSON.stringify(events));
+    // The fixture echoes the clientCapabilities it received at initialize.
+    text = '';
+    await rt.prompt(s, 'inspect');
+    assert.ok(JSON.parse(text).capabilities.session?.notices, 'session.notices must be advertised');
+  } finally {
+    await rt.stop();
+  }
+});
+
+test('a turn ending with a session failure rejects with the structured cause', async () => {
+  const rt = new AcpRuntime(process.cwd(), fixture);
+  try {
+    const s = await rt.open(undefined, () => {}, permission);
+    await assert.rejects(rt.prompt(s, 'failure'), (error: any) => {
+      assert.equal(error.name, 'ClaudeFailureError');
+      assert.equal(error.kind, 'rate_limited');
+      assert.equal(error.title, 'Usage limit reached');
+      assert.match(String(error.details), /resets at 17:00/);
+      return true;
+    });
+  } finally {
+    await rt.stop();
+  }
+});
+
 test('mode config notification remains latest after ACK', async () => {
   const rt = new AcpRuntime(process.cwd(), fixture);
   const configs: any[] = [];
@@ -200,6 +237,50 @@ test('mode config notification remains latest after ACK', async () => {
       },
     });
     assert.equal(configs.at(-1).find((o: any) => o.id === 'mode')?.currentValue, 'plan');
+  } finally {
+    await rt.stop();
+  }
+});
+
+const pdfBlock = { type: 'resource' as const, resource: { uri: 'file:///doc.pdf', mimeType: 'application/pdf', blob: Buffer.from('%PDF-1.4 test').toString('base64') } };
+
+test('PDF input is refused without the negotiated embeddedContext capability', async () => {
+  const rt = new AcpRuntime(process.cwd(), fixture);
+  try {
+    const s = await rt.open(undefined, () => {}, permission);
+    await assert.rejects(rt.prompt(s, 'look', [pdfBlock]), /PDF attachment unavailable/);
+    await assert.rejects(rt.steer(s, 'look', [pdfBlock]), /PDF attachment unavailable/);
+  } finally {
+    await rt.stop();
+  }
+});
+
+test('a resource attachment is forwarded as a prompt content block when negotiated', async () => {
+  const before = process.env.CLAUDE_CONFIG_DIR;
+  process.env.CLAUDE_CONFIG_DIR = 'embedded';
+  const rt = new AcpRuntime(process.cwd(), fixture);
+  try {
+    let text = '';
+    const s = await rt.open(undefined, c => text += c, permission);
+    await rt.prompt(s, 'read this', [pdfBlock]);
+    const blocks = JSON.parse(text).blocks;
+    assert.deepEqual(blocks[1], pdfBlock);
+  } finally {
+    await rt.stop();
+    if (before === undefined) delete process.env.CLAUDE_CONFIG_DIR;
+    else process.env.CLAUDE_CONFIG_DIR = before;
+  }
+});
+
+test('asyncTasks are declared and individually stoppable via the adapter extension', async () => {
+  const rt = new AcpRuntime(process.cwd(), fixture);
+  let text = '';
+  try {
+    const s = await rt.open(undefined, c => text += c, permission);
+    await rt.prompt(s, 'bg');
+    const echoed = JSON.parse(text);
+    assert.ok(echoed.capabilities._meta.jetbrains.air.capabilities.includes('asyncTasks'), 'initialize declares asyncTasks');
+    assert.equal(await rt.stopAsyncTask!(s, 'at-1'), true);
   } finally {
     await rt.stop();
   }

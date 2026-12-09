@@ -174,3 +174,38 @@ test('expired questions release callbacks and late replies are rejected', async 
   assert.deepEqual(await answer, { action: 'cancel' });
   assert.match(pending.answer('owner', id, 'A'), /过期/);
 });
+
+test('a timed-out question notifies the asker once with the timeout text', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const pending = new Interactions();
+  const notified: string[] = [];
+  const result = pending.ask('owner', question, undefined, async text => { notified.push(text); return true; });
+  t.mock.timers.tick(10 * 60 * 1000);
+  assert.deepEqual(await result, { action: 'cancel' });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.match(notified.at(-1)!, /超时/);
+  assert.equal(pending.count('owner'), 0);
+
+  const pending2 = new Interactions();
+  const custom: string[] = [];
+  const result2 = pending2.ask('owner', question, undefined, async text => { custom.push(text); return true; },
+    { timeoutText: '计划确认已超时，任务已停止。' });
+  t.mock.timers.tick(10 * 60 * 1000);
+  assert.deepEqual(await result2, { action: 'cancel' });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.match(custom.at(-1)!, /计划确认已超时/);
+});
+
+test('the timeout notice registers a tombstone so a late reply cannot start work', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const pending = new Interactions();
+  let questionId = ''; let deliveries = 0;
+  const result = pending.ask('owner', question, undefined, async () => `notice-${++deliveries}`);
+  questionId = pending.list('owner')[0].id;
+  t.mock.timers.tick(10 * 60 * 1000);
+  assert.deepEqual(await result, { action: 'cancel' });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(pending.reference('owner', 'notice-2'), questionId, 'the timeout notice maps to the dead question');
+  assert.match(pending.reply('owner', '1', 'notice-2')!, /问题不存在、已过期/);
+  assert.equal(pending.count('owner'), 0);
+});

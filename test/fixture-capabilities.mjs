@@ -22,7 +22,10 @@ createInterface({ input: process.stdin }).on('line', line => {
     capabilities = m.params.clientCapabilities;
     ok({
       protocolVersion: 1,
-      agentCapabilities: { loadSession: true, promptCapabilities: { image: true } },
+      agentCapabilities: { loadSession: true, promptCapabilities: {
+        image: true,
+        ...(process.env.CLAUDE_CONFIG_DIR === 'embedded' ? { embeddedContext: true } : {}),
+      } },
       _meta: { steering: { supported: process.env.CLAUDE_CONFIG_DIR !== 'unsupported' } },
     });
   }
@@ -75,6 +78,25 @@ createInterface({ input: process.stdin }).on('line', line => {
     if (text === 'mode-change') {
       update('native', { sessionUpdate: 'current_mode_update', currentModeId: 'default' });
     }
+    if (text === 'notice') {
+      update('native', { sessionUpdate: 'notice', title: 'Retrying API request', severity: 'warning' });
+    }
+    if (text === 'bg') {
+      // SDK 的 session/update schema 尚不认识 async_task_* 更新（会被客户端丢弃），
+      // 这里只回显声明与转发请求；后台任务列表走 _claude/sdkMessage 原始旁路。
+      update('native', { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: JSON.stringify({ capabilities, setup, options, blocks: m.params.prompt }) } });
+      return ok({ stopReason: 'end_turn' });
+    }
+    if (text === 'failure') {
+      ok({
+        stopReason: 'end_turn',
+        _meta: { jetbrains: { air: { sessionFailure: {
+          severity: 'error', category: 'limit', kind: 'rate_limited',
+          title: 'Usage limit reached', details: 'The limit resets at 17:00.', actions: ['retry'],
+        } } } },
+      });
+      return;
+    }
     if (text === 'question') {
       send({
         id: 'question', method: 'elicitation/create',
@@ -92,6 +114,10 @@ createInterface({ input: process.stdin }).on('line', line => {
       content: { type: 'text', text: JSON.stringify({ capabilities, setup, options, blocks: m.params.prompt }) },
     });
     ok({ stopReason: 'end_turn' });
+  }
+  if (m.method === '_session/async_task/stop') {
+    update('native', { sessionUpdate: 'async_task_state_update', asyncTaskId: m.params.asyncTaskId, state: 'stopped' });
+    return ok({ stopped: true });
   }
   if (m.id === 'question') {
     update('native', {

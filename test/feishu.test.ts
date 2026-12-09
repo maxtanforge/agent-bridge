@@ -265,3 +265,18 @@ test('untrusted senders and group input without bot mention remain ignored', () 
   assert.equal(normalizeInbound(e, 'app', 'bot'), undefined);
   assert.equal(normalizeInbound(event('a'.repeat(16001), 'text', 'group', 'other'), 'app', 'bot'), undefined);
 });
+
+test('sendFile uploads images and files and replies in place', async () => {
+  const f = channel();
+  const uploads: string[] = []; const replies: { type: string; content: string }[] = [];
+  f.client.im.image.create = async p => { uploads.push(`image:${p.data.image_type}:${p.data.image.length}`); return { code: 0, data: { image_key: 'img-key' } }; };
+  f.client.im.file.create = async p => { uploads.push(`file:${p.data.file_type}:${p.data.file_name}`); return { code: 0, data: { file_key: 'file-key' } }; };
+  f.client.im.message.reply = async p => { replies.push({ type: p.data.msg_type, content: p.data.content }); return { code: 0, data: { message_id: 'file-reply' } }; };
+  await f.sendFile(m, { name: 'result.png', data: Buffer.from('png') }, new AbortController().signal);
+  await f.sendFile(m, { name: 'report.pdf', data: Buffer.from('%PDF-') }, new AbortController().signal);
+  assert.deepEqual(uploads, ['image:message:3', 'file:pdf:report.pdf']);
+  assert.deepEqual(replies, [
+    { type: 'image', content: JSON.stringify({ image_key: 'img-key' }) },
+    { type: 'file', content: JSON.stringify({ file_key: 'file-key' }) },
+  ]);
+});

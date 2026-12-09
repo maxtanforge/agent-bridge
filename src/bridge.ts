@@ -1,4 +1,6 @@
 import { randomUUID } from 'node:crypto';
+import { basename, resolve as resolvePath, sep } from 'node:path';
+import { readFileSync, realpathSync, statSync } from 'node:fs';
 import { pino } from 'pino';
 import type { Store } from './store.ts';
 import type { Channel, Inbound, Runtime, TaskReply } from './types.ts';
@@ -10,8 +12,8 @@ import { TaskFeedback } from './task-feedback.ts';
 import { nativeCommand } from './commands.ts';
 import { AttachmentError } from './attachments.ts';
 import { ConversationInputs } from './conversation-inputs.ts';
-import { SessionRestoreError } from './runtime.ts';
-import { ChatCommand, DeliveryState, isControlCommand, StopReason, incompleteReasonText, TaskState, TaskPhase, TaskPhaseLabel, TaskLimits, elapsedText } from './task.ts';
+import { ClaudeFailureError, PreferenceUnavailableError, SessionMissingError, SessionRestoreError } from './runtime.ts';
+import { ChatCommand, DeliveryState, isControlCommand, StopReason, claudeFailureText, incompleteReasonText, TaskState, TaskPhase, TaskPhaseLabel, TaskLimits, elapsedText } from './task.ts';
 
 /** 任务编排核心：用户鉴权、命令、单任务互斥与 FIFO 队列、会话、进度和取消。 */
 
@@ -31,6 +33,8 @@ type Options = {
   deliveryTimeout?: number;
   /** 全局等待队列容量；不包括正在执行的任务。 */
   queueLimit?: number;
+  /** 单会话（同一会话键）的等待队列上限；防止一个会话占满全局队列。 */
+  queuePerSessionLimit?: number;
   /** 默认 stream 展示 ACP 活动和正文；auto 仅长任务通知；background 总是先回执。 */
   replyMode?: 'auto' | 'background' | 'stream';
   /** stream 无可见反馈时的兜底 / auto 后台通知延迟。 */
@@ -41,6 +45,8 @@ type Options = {
   onFatal?: () => void;
 };
 type Queued = { id: string; message: Inbound; acknowledgement: Promise<boolean> };
+/** /file 的可预期失败：消息即错误说明，不进入内部错误日志。 */
+class WorkspaceFileError extends Error {}
 /** 一个活动任务的内存状态；active 存在即独占全局工作区（单实例单任务）。 */
 type Active = {
   id: string;
@@ -54,6 +60,9 @@ type Active = {
   startedAt: number;
   /** 最近一次文本增量时间；仅用于 /status 展示，不代表工具心跳。 */
   lastOutputAt?: number;
+  /** 最近一次 ACP 活动（工具、计划、提示）的时间与摘要；仅用于 /status 展示。 */
+  lastActivityAt?: number;
+  lastActivityDetail?: string;
   phase: TaskPhase;
   /** 整个任务（含结果投递与清理）完成后 resolve；stop() 等待它。 */
   done: Promise<void>;
@@ -63,6 +72,8 @@ type Active = {
   cancellation?: Promise<void>;
   runtimeCleanup?: Promise<void>;
   inputs?: ConversationInputs;
+  /** 最近一次被拒绝的权限请求的工具标题；用于在取消文案中点名原因。 */
+  deniedTool?: string;
 };
 export class Bridge {
   db: Store; runtime: Runtime; channel: Channel; options: Options; log: DiagnosticLogger;
@@ -80,6 +91,7 @@ export class Bridge {
     this.features = new AgentFeatures(db, runtime, { workspace: options.workspace, key: m => this.key(m), send: (m, text) => this.send(m, text),
       steer: m => this.supplement(m),
       question: (m, text, id) => this.question(m, text, id),
+      admin: m => this.options.admins.includes(m.user),
       busy: key => !!(this.active && this.key(this.active.message) === key) || this.queue.some(entry => this.key(entry.message) === key) });
   }
   /** 会话键：应用+聊天+话题+用户+工作区；不同用户/话题不共享 Agent 会话。 */
@@ -217,6 +229,7 @@ export class Bridge {
       `已运行：${elapsedText(now - active.startedAt)}`,
       `执行时限：${elapsedText(this.options.taskTimeout)}`,
       active.lastOutputAt === undefined ? '暂未收到文字进展。' : `最近文本输出：${elapsedText(now - active.lastOutputAt)}前`,
+      active.lastActivityAt === undefined ? '' : `最近活动：${elapsedText(now - active.lastActivityAt)}前${active.lastActivityDetail ? `（${active.lastActivityDetail}）` : ''}`,
       this.features.brief(this.key(active.message)),
       active.inputs?.count ? `待投递补充：${active.inputs.count} 条（属于当前任务，/cancel 一并停止）。` : '',
     ].filter(Boolean).join('\n');
@@ -255,10 +268,34 @@ export class Bridge {
       if (m.text === ChatCommand.Queue) { await this.send(m, this.queueText(m)); return; }
       if (/^\/cancel\s/.test(m.text)) {
         const target = m.text.slice(ChatCommand.Cancel.length).trim();
+        // 短编号解析为完整任务 ID；解析不到时保持原样走匹配失败的提示。
+        const resolved = this.db.resolveTaskId(this.key(m), target) ?? target;
         const active = this.active;
-        if (active?.id === target && this.canManage(m, active.message)) await this.cancel();
-        else await this.cancelQueued(m, target);
+        if (active?.id === resolved && this.canManage(m, active.message)) await this.cancel();
+        else await this.cancelQueued(m, resolved);
         return;
+      }
+      if (m.text === '/file' || /^\/file\s/.test(m.text)) {
+        const reference = m.text.slice('/file'.length).trim();
+        if (!reference) { await this.send(m, '用法：/file <工作区相对路径>，把工作区里的文件发回聊天（图片最多 10 MiB，其它文件最多 25 MiB）。'); return; }
+        try {
+          const file = this.readWorkspaceFile(reference);
+          const sent = await this.deliver(signal => this.channel.sendFile
+            ? this.channel.sendFile(m, file, signal)
+            : Promise.reject(new Error('channel does not support sendFile')), true);
+          if (!sent) await this.send(m, '文件发送失败，请稍后重试；文件仍保留在工作区。');
+        } catch (error) {
+          if (error instanceof WorkspaceFileError) await this.send(m, error.message);
+          else { this.report(error, 'send-file'); await this.send(m, '文件读取失败，请稍后重试。'); }
+        }
+        return;
+      }
+      if (m.text === '/retry' || /^\/retry\s/.test(m.text)) {
+        const reference = m.text.slice('/retry'.length).trim();
+        if (!reference) { await this.send(m, '用法：/retry <任务编号>（/tasks 查看）。把原任务内容作为新任务重新执行，仅限失败任务。'); return; }
+        const found = this.db.taskForRetry(this.key(m), reference);
+        if (!found) { await this.send(m, '任务不存在、编号不唯一或不是失败任务；/tasks 查看可重试的记录。'); return; }
+        return this.submit({ ...m, id: `retry-${randomUUID()}`, text: found.prompt });
       }
       if (m.text === ChatCommand.Cancel) {
         const a = this.active;
@@ -305,13 +342,27 @@ export class Bridge {
       catch (error) { this.report(error, 'automatic-steering'); await this.send(m, '引导未确认，本条未自动重试或入队；请查看 /status。'); }
       return;
     }
+    return this.submit(m);
+  }
+  /** 显式任务接纳（普通输入与 /retry 共用）：忙时入队，空闲立即执行。
+   *  去重与任务创建同事务落库；此后到 active 赋值之间无 await，
+   *  同步 SQLite 保证事件循环不交错，单任务互斥因此成立。 */
+  private async submit(m: Inbound) {
+    const key = this.key(m);
+    const messageKey = JSON.stringify(['feishu', m.account, m.id]);
     if (this.active || this.queue.length) {
+      const sessionQueued = this.queue.filter(entry => this.key(entry.message) === key).length;
+      if (sessionQueued >= (this.options.queuePerSessionLimit ?? TaskLimits.MaxQueuedTasksPerSession)) {
+        try { if (!this.db.claim(messageKey)) return; } catch (error) { this.report(error, 'claim'); return; }
+        await this.send(m, `本会话已有 ${sessionQueued} 项排队任务，达到单个会话上限，本条未接收。请等待完成，或用 /queue 和 /cancel 取消不需要的排队任务后重新发送。`);
+        return;
+      }
       if (this.queue.length >= (this.options.queueLimit ?? TaskLimits.MaxQueuedTasks)) {
         try { if (!this.db.claim(messageKey)) return; } catch (error) { this.report(error, 'claim'); return; }
         await this.send(m, '等待队列已满，本条消息未接收。请用 /queue 查看、取消不需要的排队任务后重新发送。'); return;
       }
       const id = randomUUID();
-      try { if (!this.db.accept(id, this.key(m), messageKey, TaskState.Queued)) return; }
+      try { if (!this.db.accept(id, key, messageKey, TaskState.Queued, m.text)) return; }
       catch (error) { this.report(error, 'enqueue', id); await this.send(m, '任务未加入队列，请稍后重新发送。'); return; }
       const ahead = this.queue.length + (this.active ? 1 : 0);
       const message = { ...m };
@@ -320,10 +371,8 @@ export class Bridge {
       this.queue.push({ id, message, acknowledgement });
       await acknowledgement; return;
     }
-    // ── 接纳新任务：去重与 running 任务同事务落库；此后到 active 赋值之间无 await，
-    //    同步 SQLite 保证事件循环不交错，单任务互斥因此成立 ──
     const id = randomUUID();
-    try { if (!this.db.accept(id, this.key(m), messageKey)) return; }
+    try { if (!this.db.accept(id, key, messageKey, TaskState.Running, m.text)) return; }
     catch (error) { this.report(error, 'accept-task', id); await this.send(m, '任务未创建，请稍后重新发送。'); return; }
     return this.execute(m, id);
   }
@@ -408,12 +457,21 @@ export class Bridge {
     let timedOut = false;
     let promptStarted = false;
     let backgroundWaited = false;
+    // 累计 token 用量与最近一次上下文/费用快照；任务结束时落库（W8）。
+    const usage = { inputTokens: 0, cachedInputTokens: 0, cachedWriteTokens: 0, outputTokens: 0 };
+    let context: { used: number; size: number; costUsd?: number } | undefined;
+    // 进度快照节流落库：重启中断通知引用（W9）。
+    let progressAt = 0;
     const deadline = setTimeout(() => {
       if (a.cancelled) return;
       timedOut = true;
       void this.cancel().catch(error => this.report(error, 'timeout-cancel', id));
     }, this.options.taskTimeout);
-    const cancellationText = () => timedOut ? '任务达到执行时限，已停止。' : '任务已取消。';
+    const cancellationText = () => {
+      if (timedOut) return '任务达到执行时限，已停止。';
+      if (a.deniedTool) return `任务已停止：Claude 请求了需要人工确认的操作（${a.deniedTool}），Bridge 不代为审批。`;
+      return '任务已取消。';
+    };
     let status: TaskReply['state'] = TaskState.Failed; let result = '任务未正常完成。';
     let featureRun: ReturnType<AgentFeatures['begin']> | undefined;
     this.log.info({ task: id, stage: TaskState.Running }, 'Task started');
@@ -437,11 +495,48 @@ export class Bridge {
         truncated ||= characters.length > TaskLimits.OutputCodePoints;
         output = characters.slice(-TaskLimits.OutputCodePoints).join('');
         feedback?.update(snapshot(), activity);
-      }, async () => {
-        if (a.cancelled || this.active !== a) return { outcome: { outcome: 'cancelled' } };
-        // bypassPermissions is established before prompt; unexpected requests must not wait on chat.
-        this.log.warn({ task: id, stage: 'unexpected-permission' }, 'Unexpected permission request in noninteractive mode');
-        return { outcome: { outcome: 'cancelled' } };
+      }, async request => {
+        if (a.cancelled || this.active !== a) return { outcome: { outcome: 'cancelled' as const } };
+        // ExitPlanMode 的审批交给本人：计划正文单独送达，选项按编号或文字回答。
+        const offered = (request.options ?? []).filter(o => o.optionId === 'exit-plan-bypass' || o.optionId === 'reject');
+        const raw = request.toolCall?.rawInput as { plan?: unknown } | undefined;
+        const contentPlan = Array.isArray(request.toolCall?.content)
+          ? (request.toolCall.content as { content?: { type?: string; text?: unknown } }[])
+            .flatMap(item => item.content?.type === 'text' && typeof item.content.text === 'string' ? [item.content.text] : [])
+            .join('\n')
+          : '';
+        const plan = typeof raw?.plan === 'string' && raw.plan.trim() ? raw.plan.trim() : contentPlan.trim();
+        if (!offered.length || !plan) {
+          // bypassPermissions 在 prompt 前已建立；仍到达的请求是不受 bypass 影响的操作
+          // （安全检查、显式 ask 规则等）。拒绝并停止任务，文案点名工具。
+          a.deniedTool = request.toolCall?.title ?? request.toolCall?.toolCallId ?? '未知工具';
+          this.log.warn({ task: id, stage: 'unexpected-permission' }, 'Unexpected permission request in noninteractive mode');
+          return { outcome: { outcome: 'cancelled' as const } };
+        }
+        const planSent = await this.send(m, `Claude 已提交执行计划：\n\n${plan}`, true);
+        if (!planSent || a.cancelled || this.active !== a) return { outcome: { outcome: 'cancelled' as const } };
+        activity = m.group ? '等待你确认计划，请 @机器人后回复；/questions 查看。' : '等待你确认计划，直接回复即可；/questions 查看。';
+        feedback?.update(snapshot(), activity);
+        const answer = await this.features.interactions.ask(this.key(m), {
+          sessionId: a.session!, message: '是否按以上计划执行？',
+          requestedSchema: { type: 'object', properties: { action: { type: 'string', oneOf: offered.map(o => ({
+            const: o.optionId, title: o.optionId === 'exit-plan-bypass' ? '批准执行' : '继续规划',
+            ...(o.optionId === 'exit-plan-bypass' ? { description: '批准后立即按计划执行' } : {}) })) } }, required: ['action'] },
+        }, a.opening.signal, (text, questionId) => this.question(m, text, questionId),
+        { timeoutText: '计划确认已超时（10 分钟），任务已停止；重新发送任务并再次 /mode plan 可重新规划。' });
+        activity = featureRun?.state.activityText('正在回复') ?? '正在回复';
+        feedback?.update(snapshot(), activity);
+        const optionId = answer.action === 'accept' && typeof answer.content?.action === 'string' ? answer.content.action : undefined;
+        if (optionId === 'exit-plan-bypass') {
+          // 批准即意味着立即执行；把会话偏好切回执行模式（D1）。
+          try { this.db.setPreference(this.key(m), 'mode', 'bypassPermissions'); }
+          catch (error) { this.report(error, 'plan-preference', id); }
+          return { outcome: { outcome: 'selected' as const, optionId } };
+        }
+        if (optionId === 'reject') return { outcome: { outcome: 'selected' as const, optionId } };
+        // 跳过或超时：结束本轮，不替用户继续规划，避免反复请求审批。
+        void this.cancel().catch(error => this.report(error, 'plan-cancel', id));
+        return { outcome: { outcome: 'cancelled' as const } };
       }, a.opening.signal, {
         ...featureRun.hooks,
         onEvent: event => {
@@ -450,6 +545,26 @@ export class Bridge {
             a.phase = TaskPhase.WaitingBackground;
           }
           featureRun?.hooks.onEvent?.(event);
+          if (event.type === 'usage') {
+            usage.inputTokens += event.usage.inputTokens;
+            usage.cachedInputTokens += event.usage.cachedInputTokens;
+            usage.cachedWriteTokens += event.usage.cachedWriteTokens;
+            usage.outputTokens += event.usage.outputTokens;
+          }
+          if (event.type === 'update' && event.update.sessionUpdate === 'usage_update') {
+            const cost = event.update.cost as { amount?: unknown } | undefined;
+            context = { used: Number(event.update.used), size: Number(event.update.size),
+              ...(typeof cost?.amount === 'number' && Number.isFinite(cost.amount) ? { costUsd: cost.amount } : {}) };
+          }
+          if (event.type === 'update' && !['available_commands_update', 'session_info_update'].includes(String(event.update.sessionUpdate))) {
+            a.lastActivityAt = Date.now();
+            a.lastActivityDetail = featureRun?.state.activityText().split('\n')[0];
+            if (Date.now() - progressAt > 1000) {
+              progressAt = Date.now();
+              try { this.db.taskProgress(id, JSON.stringify(featureRun?.state.progressSnapshot() ?? { tools: [], files: [] })); }
+              catch (error) { this.report(error, 'task-progress', id); }
+            }
+          }
         },
       });
       if (a.cancelled) throw new Error('cancelled');
@@ -493,7 +608,16 @@ export class Bridge {
       status = a.cancelled ? TaskState.Cancelled : TaskState.Failed;
       if (a.cancelled) result = cancellationText();
       else if (error instanceof SessionRestoreError) result = `原会话恢复失败，本条尚未发送给 Claude。已保留会话绑定；可重新发送以重试恢复，或先用 /new 明确新开会话。\n\n未执行的输入：\n${m.text}`;
+      else if (error instanceof PreferenceUnavailableError) {
+        result = `会话偏好「${error.value}」不被 Claude 支持，任务未执行。用 /config 查看可选值，或发送 /${error.category} default 恢复默认。`;
+      }
+      else if (error instanceof SessionMissingError) {
+        // The transcript is provably gone; retrying cannot succeed and the binding only dead-ends.
+        try { this.db.forget(this.key(m)); } catch (forgetError) { this.report(forgetError, 'forget-session', id); }
+        result = `原会话的执行历史不再存在（可能已按保留期清理）。已解除会话绑定，直接重新发送即可从新会话开始。\n\n未执行的输入：\n${m.text}`;
+      }
       else if (error instanceof AttachmentError) result = error.message;
+      else if (error instanceof ClaudeFailureError) result = claudeFailureText(error.kind, error.title, error.details, error.actions);
       else if (promptStarted) result = '运行中断，任务未正常完成。请检查工作区中的已有改动，再决定是否重试。';
       else result = '任务准备失败，尚未发送给 Claude。请检查运行环境后重新发送。';
       if (output) result = `${snapshot()}\n\n（${result}以上为部分输出。）`;
@@ -520,6 +644,11 @@ export class Bridge {
       }
       const changes = featureRun?.state.changeSummary();
       if (changes) result += `\n\n${changes}`;
+      // cost 是 Adapter 进程内的累计值；当前每个任务独立进程，等于本任务费用（W6 复用开启后需改为差值）。
+      if (usage.inputTokens || usage.outputTokens || usage.cachedInputTokens || usage.cachedWriteTokens || context) {
+        try { this.db.recordUsage(id, { ...usage, ...(context ? { contextUsed: context.used, contextSize: context.size, costUsd: context.costUsd } : {}) }); }
+        catch (error) { this.report(error, 'record-usage', id); }
+      }
       try { this.db.complete(id, status, result); } catch (error) {
         this.fatal(error, 'save-result', id);
         result += '\n\n结果保存失败，服务已停止接收新任务。请保留本条回复并检查存储；不要直接重发已执行的任务。';
@@ -551,6 +680,22 @@ export class Bridge {
         done();
       }
     }
+  }
+  private workspaceReal?: string;
+  /** 读取工作区内文件：realpath 解析并限制在真实工作区根内，拒绝目录，按类型限大小。 */
+  private readWorkspaceFile(reference: string): { name: string; data: Buffer } {
+    const root = this.workspaceReal ??= realpathSync(this.options.workspace);
+    const target = resolvePath(root, reference);
+    let real: string;
+    try { real = realpathSync(target); }
+    catch { throw new WorkspaceFileError('文件不存在或无法读取；请确认工作区里的相对路径。'); }
+    if (real !== root && !real.startsWith(root + sep)) throw new WorkspaceFileError('路径超出工作区，不能发送工作区外的文件。');
+    const stats = statSync(real);
+    if (stats.isDirectory()) throw new WorkspaceFileError('这是一个目录；/file 只发送单个文件。');
+    const image = /\.(png|jpe?g|gif|webp)$/i.test(real);
+    const limit = image ? 10 * 1024 * 1024 : 25 * 1024 * 1024;
+    if (stats.size > limit) throw new WorkspaceFileError(`文件超过 ${image ? 10 : 25} MiB 上限，请压缩后重试。`);
+    return { name: basename(real), data: readFileSync(real) };
   }
   private stopRuntime(task: Active) {
     return task.runtimeCleanup ??= Promise.resolve().then(() => this.runtime.stop());

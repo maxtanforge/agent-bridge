@@ -71,6 +71,8 @@ export class ConversationInputs {
           await this.ports.reply(input.message, '补充要求已交给当前会话。');
         } catch {
           this.entries.shift(); // An unknown delivery outcome is never retried.
+          // A deliberate cancel already reports itself through the task path.
+          if (this.ports.signal.aborted) return;
           await this.ports.reply(input.message, '任务引导未确认，可能不受支持或连接异常。未自动重试或入队；请查看 /status 和最终结果。');
         }
       }

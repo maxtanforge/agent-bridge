@@ -47,10 +47,41 @@ export function incompleteReasonText(reason: string): string {
   }
 }
 
+/** AIR session failure kind → 用户可读类别；未知类别回退为未说明原因。 */
+const ClaudeFailureLabels: Record<string, string> = {
+  auth_required: '登录状态异常',
+  access_denied: '访问被拒绝',
+  rate_limited: '达到用量限制',
+  quota_exhausted: '配额已用尽',
+  budget_exhausted: '预算已用尽',
+  context_exhausted: '上下文已耗尽',
+  overloaded: '模型服务过载',
+  provider_error: '模型服务错误',
+  internal_error: '内部错误',
+  bad_request: '请求无效',
+  transport_lost: '连接中断',
+  worker_shutdown: '运行进程退出',
+  advisory: '提示',
+};
+
+/** 结构化失败的用户可读文本；title/details 是 Adapter 给出的原始说明，
+ *  actions 是 Adapter 建议的恢复动作，转换为对应的修复提示。 */
+export function claudeFailureText(kind: string | undefined, title?: string, details?: string, actions?: string[]): string {
+  const label = kind !== undefined && kind in ClaudeFailureLabels ? ClaudeFailureLabels[kind] : '未说明原因';
+  const hints: string[] = [];
+  for (const action of actions ?? []) {
+    const hint = action === 'retry' ? '可直接重新发送任务重试。'
+      : action === 'login' ? '请检查模型网关的登录或凭证配置。'
+      : action === 'new_session' ? '建议先用 /new 新开会话再重试。' : undefined;
+    if (hint && !hints.includes(hint)) hints.push(hint);
+  }
+  return [`Claude 终止了本轮执行（${label}）。`, title, details, ...hints].filter(Boolean).join('\n');
+}
+
 import { nativeCommand } from './commands.ts';
 export const ChatCommand = { Cancel: '/cancel', New: '/new', Result: '/result', Status: '/status', Queue: '/queue' } as const;
 const controlCommands = new Set<string>(Object.values(ChatCommand));
-export const isControlCommand = (text: string): boolean => controlCommands.has(text) || /^\/(?:cancel|result)\s/.test(text) || !!nativeCommand(text);
+export const isControlCommand = (text: string): boolean => controlCommands.has(text) || /^\/(?:cancel|result|retry|file)\s/.test(text) || text === '/retry' || text === '/file' || !!nativeCommand(text);
 
 export const TaskLimits = {
   DefaultTimeoutMs: 2 * 60 * 60 * 1000,
@@ -62,6 +93,8 @@ export const TaskLimits = {
   BackgroundFollowupGraceMs: 5000,
   SessionIdleTimeoutMs: 4 * 60 * 60 * 1000,
   MaxQueuedTasks: 20,
+  MaxQueuedTasksPerSession: 5,
+  RetentionSweepMs: 24 * 60 * 60 * 1000,
 } as const;
 
 /** 仅展示实际经过时间，不从文字输出频率推断工具是否卡住。 */

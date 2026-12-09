@@ -15,7 +15,11 @@ const SdkMessage = z.object({ sessionId: z.string(), message: z.unknown() });
 const SessionFailureMeta = z.object({
   jetbrains: z.object({
     air: z.object({
-      sessionFailure: z.object({ severity: z.literal('error'), category: z.string() }),
+      sessionFailure: z.object({
+        severity: z.literal('error'), category: z.string(),
+        kind: z.string().optional(), title: z.string().optional(), details: z.string().optional(),
+        reason: z.string().optional(), actions: z.array(z.string()).optional(),
+      }),
     }),
   }),
 });
@@ -23,6 +27,41 @@ const SessionFailureMeta = z.object({
 function sessionErrorCategory(meta: unknown): string | undefined {
   const result = SessionFailureMeta.safeParse(meta);
   return result.data?.jetbrains.air.sessionFailure.category;
+}
+
+function sessionFailure(meta: unknown): { kind?: string; title?: string; details?: string; actions?: string[] } | undefined {
+  const result = SessionFailureMeta.safeParse(meta);
+  const failure = result.data?.jetbrains.air.sessionFailure;
+  return failure ? { kind: failure.kind, title: failure.title, details: failure.details, actions: failure.actions } : undefined;
+}
+
+/** 会话偏好启动校验失败：偏好已保存但当前运行时不支持；任务文案需点名修复命令。 */
+export class PreferenceUnavailableError extends Error {
+  readonly category: 'model' | 'effort';
+  readonly value: string;
+  constructor(category: 'model' | 'effort', value: string) {
+    super(`${category} preference unavailable: ${value}`);
+    this.name = 'PreferenceUnavailableError';
+    this.category = category;
+    this.value = value;
+    (this as { code?: string }).code = 'PREFERENCE_UNAVAILABLE';
+  }
+}
+
+/** A turn that Claude ended with the AIR session-failure metadata attached. */
+export class ClaudeFailureError extends Error {
+  readonly kind?: string;
+  readonly title?: string;
+  readonly details?: string;
+  readonly actions?: string[];
+  constructor(failure: { kind?: string; title?: string; details?: string; actions?: string[] } | undefined) {
+    super(`Claude prompt failed: ${failure?.title ?? failure?.kind ?? 'unknown failure'}`);
+    this.name = 'ClaudeFailureError';
+    this.kind = failure?.kind;
+    this.title = failure?.title;
+    this.details = failure?.details;
+    this.actions = failure?.actions;
+  }
 }
 
 const BackgroundMessages = [
@@ -35,6 +74,14 @@ const BackgroundMessages = [
 /** 免审批模式 ID：会话必须声明支持且 set_mode 确认后才允许 prompt。 */
 const BypassMode = 'bypassPermissions';
 
+/** ExitPlanMode 审批选项到批准后的权限模式；批准后 Adapter 会发出对应的 current_mode_update。 */
+const ExitPlanModeTransitions: Record<string, string> = {
+  'exit-plan-bypass': 'bypassPermissions', 'exit-plan-clear-bypass': 'bypassPermissions',
+  'exit-plan-auto': 'auto', 'exit-plan-clear-auto': 'auto',
+  'exit-plan-accept-edits': 'acceptEdits', 'exit-plan-clear-accept-edits': 'acceptEdits',
+  'exit-plan-default': 'default',
+};
+
 export class SessionRestoreError extends Error {
   readonly sessionId: string;
   constructor(sessionId: string, cause?: unknown) {
@@ -44,12 +91,26 @@ export class SessionRestoreError extends Error {
   }
 }
 
+/** `session/status` proved the stored transcript no longer exists; retrying the restore cannot succeed. */
+export class SessionMissingError extends Error {
+  readonly sessionId: string;
+  constructor(sessionId: string, cause?: unknown) {
+    super(`Session ${sessionId} has no stored transcript`, { cause });
+    this.sessionId = sessionId;
+    this.name = 'SessionMissingError';
+  }
+}
+
 export class AcpRuntime implements Runtime {
   cwd: string; entry: string; process?: ChildProcessWithoutNullStreams; connection?: ClientConnection;
   private stopping?: Promise<void>;
   private readySession?: string;
+  /** 计划审批批准后的预期模式；其 current_mode_update 不视为异常漂移。 */
+  private expectedMode?: string;
   private steering = false;
   private image = false;
+  /** Adapter 是否接受 resource 内容块（PDF 等 embeddedContext 输入）。 */
+  private embedded = false;
   private lifetime = new AbortController();
   private options: RuntimeOptions;
   private closeSession?: string;
@@ -58,6 +119,23 @@ export class AcpRuntime implements Runtime {
   private background?: ClaudeBackground;
   private backgroundActivity?: (run: ClaudeBackground) => void;
   private backgroundSummary?: (text: string) => void;
+  /** 一次打开的会话级状态；连接层处理器通过 this.run 读取，预热连接因此可在任务间复用。 */
+  private run?: {
+    hooks: RuntimeHooks;
+    requestedMode: string;
+    update: (text: string) => void;
+    permission: Parameters<Runtime['open']>[2];
+    pending: Map<string, SessionNotification>;
+    activeSession?: string;
+    live: boolean;
+    modeUpdate?: string;
+    config: import('@agentclientprotocol/sdk').SessionConfigOption[];
+  };
+  private negotiated?: { agentCapabilities?: { sessionCapabilities?: Record<string, unknown>; loadSession?: unknown } };
+  /** 预热出的连接尚未被任务采用。 */
+  private preheated = false;
+  private preheatTimer?: ReturnType<typeof setTimeout>;
+  protected preheatTtlMs = 10 * 60 * 1000;
   constructor(cwd: string, entry?: string, options: RuntimeOptions = {}) {
     this.options = options;
     this.cwd = cwd;
@@ -65,118 +143,34 @@ export class AcpRuntime implements Runtime {
   }
   async open(old: string | undefined, update: Parameters<Runtime['open']>[1], permission: Parameters<Runtime['open']>[2], signal?: AbortSignal, hooks: RuntimeHooks = {}) {
     signal?.throwIfAborted();
-    // ACP v1 prompt completion does not establish background quiescence. Give
-    // each task its own process so late events cannot reach the next task.
-    await this.stop();
-    signal?.throwIfAborted();
-    // 环境变量白名单：只传 Adapter 运行所需变量；飞书密钥、NPM_TOKEN 等不会进入模型子进程。
-    // 证书变量供自签 CA 网关使用；APPDATA/LOCALAPPDATA/SYSTEMDRIVE 供 Windows 本地开发的工具链使用。
-    const env = Object.fromEntries(Object.entries(process.env).filter(([k]) =>
-      /^(PATH|HOME|USERPROFILE|SYSTEMROOT|WINDIR|TEMP|TMP|COMSPEC|PATHEXT|HTTP_PROXY|HTTPS_PROXY|ALL_PROXY|NO_PROXY|LANG|LANGUAGE|LC_.*|TZ|ANTHROPIC_.*|CLAUDE_CONFIG_DIR|CLAUDE_CODE_SUBAGENT_MODEL|NPM_CONFIG_REGISTRY|NODE_EXTRA_CA_CERTS|SSL_CERT_FILE|SSL_CERT_DIR|APPDATA|LOCALAPPDATA|SYSTEMDRIVE)$/.test(k.toUpperCase())));
-    // Compose 可能注入空字符串。省略空网关地址，让 Claude 按自身配置解析路由。
-    const gateway = env.ANTHROPIC_BASE_URL?.trim();
-    if (gateway) env.ANTHROPIC_BASE_URL = gateway;
-    else delete env.ANTHROPIC_BASE_URL;
-    // 空的证书路径同样省略：Node 会把空文件路径当作加载失败而不是忽略。
-    for (const variable of ['NODE_EXTRA_CA_CERTS', 'SSL_CERT_FILE', 'SSL_CERT_DIR'] as const) {
-      const value = env[variable]?.trim();
-      if (value) env[variable] = value;
-      else delete env[variable];
-    }
-    // POSIX 下 detached 创建独立进程组：取消时才能连同工具子进程一起终止。
-    const child = spawn(process.execPath, [this.entry], { cwd: this.cwd, env, stdio: 'pipe', windowsHide: true, detached: process.platform !== 'win32' });
-    this.process = child;
-    child.stderr.resume(); // 只消费防止背压，不写业务日志。
-    this.lifetime = new AbortController();
-    const requestedMode = hooks.mode ?? BypassMode;
-    let activeSession: string | undefined;
-    const pending = new Map<string, SessionNotification>();
-    let live = false;
-    let modeUpdate: string | undefined;
-    let config: import('@agentclientprotocol/sdk').SessionConfigOption[] = [];
-    const notification = ({ sessionId, update: u }: SessionNotification) => {
-      if (this.connection !== connection) return;
-      if (!activeSession) {
-        // History is never forwarded; retain only latest setup metadata per session.
-        if (['config_option_update', 'available_commands_update', 'current_mode_update', 'session_info_update'].includes(u.sessionUpdate)) {
-          const key = `${sessionId}:${u.sessionUpdate}`;
-          if (!pending.has(key) && pending.size >= 96) pending.delete(pending.keys().next().value!);
-          pending.set(key, { sessionId, update: u });
-        }
-        return;
-      }
-      if (sessionId !== activeSession) return;
-      if (live && u.sessionUpdate === 'session_info_update' && u._meta && sessionErrorCategory(u._meta) === 'connection') {
-        connection.close(new Error('Claude worker connection was lost'));
-        return;
-      }
-      if (u.sessionUpdate === 'current_mode_update') {
-        modeUpdate = u.currentModeId;
-        if (u.currentModeId !== requestedMode) {
-          this.readySession = undefined;
-          if (live) {
-            connection.close(new Error('Permission mode changed unexpectedly'));
-            void this.stop().catch(() => {});
-            return;
-          }
-        }
-      }
-      if (u.sessionUpdate === 'config_option_update') { config = u.configOptions; hooks.onEvent?.({ type: 'config', options: config }); }
-      if (['available_commands_update', 'session_info_update'].includes(u.sessionUpdate) || (live && this.prompting && ['tool_call', 'tool_call_update', 'plan', 'usage_update'].includes(u.sessionUpdate))) {
-        hooks.onEvent?.({ type: 'update', update: u });
-      }
-      if (live && this.prompting && u.sessionUpdate === 'agent_message_chunk' && u.content.type === 'text') {
-        const run = this.background;
-        let prefix = '';
-        if (run?.waiting && u.content.text) {
-          // Child output is grouped in its native completion report. Keep the main follow-up readable.
-          if ((u._meta?.claudeCode as { parentToolUseId?: unknown } | undefined)?.parentToolUseId) return;
-          if (!run.hasFollowupText) prefix = '\n\n';
-          run.hasFollowupText = true;
-          run.noteFollowup();
-        }
-        update(prefix + u.content.text);
-      }
-    };
-    this.backgroundActivity = run => hooks.onEvent?.({ type: 'background', activity: run.activity() });
-    this.backgroundSummary = update;
-    const connection: ClientConnection = client()
-      .onNotification('session/update', ({ params }) => notification(params))
-      .onNotification('_claude/sdkMessage', SdkMessage, ({ params }) => {
-        if (this.connection !== connection || !live || !activeSession || !this.background) return;
-        if (params.sessionId === activeSession && this.background.apply(params.message) && this.background.waiting) {
-          this.backgroundActivity?.(this.background);
-        }
-      })
-      .onRequest('elicitation/create', async ({ params, signal: requestSignal }) => {
-        if (this.connection !== connection || !hooks.onQuestion || !live || !this.prompting || !CreateElicitationRequest.isForm(params) || !('sessionId' in params) || params.sessionId !== activeSession) return { action: 'cancel' as const };
-        const combined = AbortSignal.any([requestSignal, this.lifetime.signal]);
-        if (combined.aborted) return { action: 'cancel' as const };
-        if (this.background?.waiting) this.background.noteFollowup();
-        const answer = await new Promise<import('./types.ts').QuestionAnswer>((resolve, reject) => {
-          const abort = () => resolve({ action: 'cancel' });
-          combined.addEventListener('abort', abort, { once: true });
-          Promise.resolve().then(() => hooks.onQuestion!(params as AgentQuestion, combined)).then(resolve, reject)
-            .finally(() => combined.removeEventListener('abort', abort));
-        });
-        return answer.action === 'accept' ? { action: 'accept' as const, content: answer.content } : { action: answer.action };
-      })
-      .onRequest('session/request_permission', ({ params }) => this.connection === connection && live && this.prompting && !this.lifetime.signal.aborted && params.sessionId === activeSession ? permission(params as Parameters<Parameters<Runtime['open']>[2]>[0]) : { outcome: { outcome: 'cancelled' as const } })
-      .connect(ndJsonStream(Writable.toWeb(child.stdin), Readable.toWeb(child.stdout)));
-    this.connection = connection;
-    connection.signal.addEventListener('abort', () => {
-      if (this.connection !== connection) return;
-      this.readySession = undefined;
-      this.lifetime.abort(connection.signal.reason);
-    }, { once: true });
-    child.on('error', error => connection.close(error));
-    child.on('exit', () => connection.close(new Error('ACP process exited')));
-    // Closing the connection interrupts startup requests. The catch below awaits
-    // the same cleanup promise before propagating the failure.
+    // Closing the connection interrupts startup requests; every failure path below
+    // shares the same cleanup promise, including an abort during initialize.
     const abort = () => { void this.stop().catch(() => {}); };
     signal?.addEventListener('abort', abort, { once: true });
-    // 30 秒只约束协议启动步骤。工具执行可能持续数小时，prompt 由 Bridge 总时限控制。
-    const opts = () => ({ cancellationSignal: signal ? AbortSignal.any([signal, AbortSignal.timeout(30000)]) : AbortSignal.timeout(30000), stopWaitingOnCancel: true });
+    try {
+    // 复用预热连接（尚无会话且存活）；否则先停掉遗留进程，再冷启动。
+    if (!(this.preheated && this.connection && !this.connection.signal.aborted && this.process)) {
+      // ACP v1 prompt completion does not establish background quiescence. Give
+      // each task its own process so late events cannot reach the next task.
+      await this.stop();
+      signal?.throwIfAborted();
+      try { await this.connect(signal); }
+      catch (error) { await this.stop(); throw error; }
+    }
+    this.preheated = false;
+    this.clearPreheatTimer();
+    signal?.throwIfAborted();
+    this.lifetime = new AbortController();
+    this.expectedMode = undefined;
+    const run = { hooks, requestedMode: hooks.mode ?? BypassMode, update, permission,
+      pending: new Map<string, SessionNotification>(), live: false,
+      activeSession: undefined as string | undefined, modeUpdate: undefined as string | undefined,
+      config: [] as import('@agentclientprotocol/sdk').SessionConfigOption[] };
+    this.run = run;
+    this.backgroundActivity = bg => hooks.onEvent?.({ type: 'background', activity: bg.activity() });
+    this.backgroundSummary = update;
+    hooks.onEvent?.({ type: 'capabilities', steering: this.steering, image: this.image });
+    const connection = this.connection!;
     const sessionParams = {
       cwd: this.cwd, mcpServers: this.options.mcpServers ?? [],
       _meta: {
@@ -196,54 +190,55 @@ export class AcpRuntime implements Runtime {
         },
       },
     };
-    try {
-      signal?.throwIfAborted();
-      const init = await connection.agent.request('initialize', {
-        protocolVersion: PROTOCOL_VERSION, clientCapabilities: {
-          ...(hooks.onQuestion ? { elicitation: { form: {} } } : {}),
-          _meta: { jetbrains: { air: { version: 1, capabilities: ['backgroundSubagents', 'sessionFailure'] } } },
-        }, clientInfo: { name: 'agent-bridge', version },
-      }, opts());
-      if (init.protocolVersion !== PROTOCOL_VERSION) throw new Error('Unsupported ACP version');
-      this.steering = (init._meta?.steering as { supported?: unknown } | undefined)?.supported === true;
-      this.image = init.agentCapabilities?.promptCapabilities?.image === true;
-      this.closeSupported = !!init.agentCapabilities?.sessionCapabilities?.close;
-      hooks.onEvent?.({ type: 'capabilities', steering: this.steering, image: init.agentCapabilities?.promptCapabilities?.image === true });
-      const restore = async () => {
+    signal?.throwIfAborted();
+    const init = this.negotiated!;
+    const restore = async () => {
         try {
+          // Prove the transcript still exists before a doomed resume: CLI cleanup
+          // removes old transcripts, and a dead binding dead-ends every retry.
+          if (init.agentCapabilities?.sessionCapabilities?.status) {
+            try { await connection.agent.request('session/status', { sessionId: old! }, this.requestOpts(signal)); }
+            catch (error) { signal?.throwIfAborted(); throw new SessionMissingError(old!, error); }
+          }
           const params = { sessionId: old!, ...sessionParams };
-          if (init.agentCapabilities?.sessionCapabilities?.resume) return { ...await connection.agent.request<import('@agentclientprotocol/sdk/unstable').ResumeSessionResponse>('session/resume', params, opts()), sessionId: old! };
-          if (init.agentCapabilities?.loadSession) return { ...await connection.agent.request<import('@agentclientprotocol/sdk/unstable').LoadSessionResponse>('session/load', params, opts()), sessionId: old! };
+          if (init.agentCapabilities?.sessionCapabilities?.resume) return { ...await connection.agent.request<import('@agentclientprotocol/sdk/unstable').ResumeSessionResponse>('session/resume', params, this.requestOpts(signal)), sessionId: old! };
+          if (init.agentCapabilities?.loadSession) return { ...await connection.agent.request<import('@agentclientprotocol/sdk/unstable').LoadSessionResponse>('session/load', params, this.requestOpts(signal)), sessionId: old! };
           throw new Error('Session restoration unavailable');
-        } catch (error) { signal?.throwIfAborted(); throw new SessionRestoreError(old!, error); }
+        } catch (error) {
+          signal?.throwIfAborted();
+          if (error instanceof SessionMissingError) throw error;
+          throw new SessionRestoreError(old!, error);
+        }
       };
-      const selected = old ? await restore() : await connection.agent.request<import('@agentclientprotocol/sdk/unstable').NewSessionResponse>('session/new', sessionParams, opts());
+      const selected = old ? await restore() : await connection.agent.request<import('@agentclientprotocol/sdk/unstable').NewSessionResponse>('session/new', sessionParams, this.requestOpts(signal));
       if (!selected) throw new Error('Missing session');
       this.closeSession = selected.sessionId;
-      config = selected.configOptions ?? [];
-      hooks.onEvent?.({ type: 'config', options: config });
-      activeSession = selected.sessionId;
-      for (const item of pending.values()) notification(item);
-      pending.clear();
-      if (!selected?.modes?.availableModes.some(mode => mode.id === requestedMode)) throw new Error('Noninteractive permission mode unavailable');
-      modeUpdate = undefined;
+      run.config = selected.configOptions ?? [];
+      hooks.onEvent?.({ type: 'config', options: run.config });
+      run.activeSession = selected.sessionId;
+      for (const item of run.pending.values()) this.notification(item, connection);
+      run.pending.clear();
+      if (!selected?.modes?.availableModes.some(mode => mode.id === run.requestedMode)) throw new Error('Noninteractive permission mode unavailable');
+      run.modeUpdate = undefined;
       // ACP set_mode has an empty success response: its ACK confirms application.
       // The adapter emits current_mode_update when it falls back to another mode.
-      await connection.agent.request('session/set_mode', { sessionId: selected.sessionId, modeId: requestedMode }, opts());
-      if (modeUpdate !== undefined && modeUpdate !== requestedMode) throw new Error('Noninteractive permission mode not confirmed');
+      await connection.agent.request('session/set_mode', { sessionId: selected.sessionId, modeId: run.requestedMode }, this.requestOpts(signal));
+      if (run.modeUpdate !== undefined && run.modeUpdate !== run.requestedMode) throw new Error('Noninteractive permission mode not confirmed');
       for (const [category, value] of [['model', hooks.model], ['thought_level', hooks.effort]] as const) {
         if (value === undefined) continue;
-        const option = config.find(o => o.category === category || o.id === (category === 'model' ? 'model' : 'effort'));
-        if (!option || option.type !== 'select' || !option.options.flatMap(o => 'options' in o ? o.options : [o]).some(o => o.value === value)) throw new Error(`${category} preference unavailable`);
-        const result = await connection.agent.request<import('@agentclientprotocol/sdk/unstable').SetSessionConfigOptionResponse>('session/set_config_option', { sessionId: selected.sessionId, configId: option.id, value }, opts());
-        config = result.configOptions;
-        if (!config.some(o => o.id === option.id && o.currentValue === value)) throw new Error(`${category} preference not confirmed`);
-        hooks.onEvent?.({ type: 'config', options: config });
+        const option = run.config.find(o => o.category === category || o.id === (category === 'model' ? 'model' : 'effort'));
+        if (!option || option.type !== 'select' || !option.options.flatMap(o => 'options' in o ? o.options : [o]).some(o => o.value === value)) {
+          throw new PreferenceUnavailableError(category === 'model' ? 'model' : 'effort', value);
+        }
+        const result = await connection.agent.request<import('@agentclientprotocol/sdk/unstable').SetSessionConfigOptionResponse>('session/set_config_option', { sessionId: selected.sessionId, configId: option.id, value }, this.requestOpts(signal));
+        run.config = result.configOptions;
+        if (!run.config.some(o => o.id === option.id && o.currentValue === value)) throw new Error(`${category} preference not confirmed`);
+        hooks.onEvent?.({ type: 'config', options: run.config });
       }
-      if (modeUpdate !== undefined && modeUpdate !== requestedMode) throw new Error('Noninteractive permission mode not confirmed');
+      if (run.modeUpdate !== undefined && run.modeUpdate !== run.requestedMode) throw new Error('Noninteractive permission mode not confirmed');
       signal?.throwIfAborted();
       this.readySession = selected.sessionId;
-      live = true;
+      run.live = true;
       return selected.sessionId;
     } catch (error) {
       await this.stop();
@@ -252,9 +247,182 @@ export class AcpRuntime implements Runtime {
       signal?.removeEventListener('abort', abort);
     }
   }
+  /** 启动 Adapter 进程、建立连接并完成 initialize；会话由 open() 建立，预热连接可被首个任务复用。 */
+  private async connect(signal?: AbortSignal): Promise<void> {
+    const env = this.buildEnv();
+    // POSIX 下 detached 创建独立进程组：取消时才能连同工具子进程一起终止。
+    const child = spawn(process.execPath, [this.entry], { cwd: this.cwd, env, stdio: 'pipe', windowsHide: true, detached: process.platform !== 'win32' });
+    this.process = child;
+    child.stderr.resume(); // 只消费防止背压，不写业务日志。
+    this.lifetime = new AbortController();
+    const connection: ClientConnection = client()
+      .onNotification('session/update', ({ params }) => this.notification(params, connection))
+      .onNotification('_claude/sdkMessage', SdkMessage, ({ params }) => {
+        const run = this.run;
+        if (this.connection !== connection || !run?.live || !run.activeSession || !this.background) return;
+        if (params.sessionId === run.activeSession && this.background.apply(params.message) && this.background.waiting) {
+          this.backgroundActivity?.(this.background);
+        }
+      })
+      .onRequest('elicitation/create', async ({ params, signal: requestSignal }) => {
+        const run = this.run;
+        if (this.connection !== connection || !run?.hooks.onQuestion || !run.live || !this.prompting || !CreateElicitationRequest.isForm(params) || !('sessionId' in params) || params.sessionId !== run.activeSession) return { action: 'cancel' as const };
+        const combined = AbortSignal.any([requestSignal, this.lifetime.signal]);
+        if (combined.aborted) return { action: 'cancel' as const };
+        if (this.background?.waiting) this.background.noteFollowup();
+        const answer = await new Promise<import('./types.ts').QuestionAnswer>((resolve, reject) => {
+          const abort = () => resolve({ action: 'cancel' });
+          combined.addEventListener('abort', abort, { once: true });
+          Promise.resolve().then(() => run.hooks.onQuestion!(params as AgentQuestion, combined)).then(resolve, reject)
+            .finally(() => combined.removeEventListener('abort', abort));
+        });
+        return answer.action === 'accept' ? { action: 'accept' as const, content: answer.content } : { action: answer.action };
+      })
+      .onRequest('session/request_permission', async ({ params }) => {
+        const run = this.run;
+        if (!(this.connection === connection && run?.live && this.prompting && !this.lifetime.signal.aborted && params.sessionId === run.activeSession)) return { outcome: { outcome: 'cancelled' as const } };
+        const response = await run.permission(params as Parameters<Parameters<Runtime['open']>[2]>[0]);
+        const selected = response.outcome?.outcome === 'selected' ? response.outcome.optionId : undefined;
+        const transition = typeof selected === 'string' ? ExitPlanModeTransitions[selected] : undefined;
+        // 批准计划会合法地结束计划模式：对应的模式更新按预期接受。
+        if (transition) this.expectedMode = transition;
+        return response;
+      })
+      .connect(ndJsonStream(Writable.toWeb(child.stdin), Readable.toWeb(child.stdout)));
+    this.connection = connection;
+    connection.signal.addEventListener('abort', () => {
+      if (this.connection !== connection) return;
+      this.readySession = undefined;
+      this.lifetime.abort(connection.signal.reason);
+    }, { once: true });
+    child.on('error', error => connection.close(error));
+    child.on('exit', () => connection.close(new Error('ACP process exited')));
+    const init = await connection.agent.request('initialize', {
+      protocolVersion: PROTOCOL_VERSION, clientCapabilities: {
+        // 表单提问能力恒声明：无 onQuestion 的任务在请求到达时按取消处理，
+        // 预热连接因此不必预知首个任务是否会提问。
+        elicitation: { form: {} },
+        // Advisories (API retries, MCP startup problems) travel as structured
+        // notices instead of bold-label transcript lines inside the answer.
+        session: { notices: {} },
+        _meta: { jetbrains: { air: { version: 1, capabilities: ['backgroundSubagents', 'sessionFailure', 'asyncTasks'] } } },
+      }, clientInfo: { name: 'agent-bridge', version },
+    }, this.requestOpts(signal));
+    if (init.protocolVersion !== PROTOCOL_VERSION) throw new Error('Unsupported ACP version');
+    this.steering = (init._meta?.steering as { supported?: unknown } | undefined)?.supported === true;
+    this.image = init.agentCapabilities?.promptCapabilities?.image === true;
+    this.embedded = init.agentCapabilities?.promptCapabilities?.embeddedContext === true;
+    this.closeSupported = !!init.agentCapabilities?.sessionCapabilities?.close;
+    this.negotiated = init;
+  }
+  private notification({ sessionId, update: u }: SessionNotification, connection: ClientConnection) {
+    const run = this.run;
+    // 预热阶段尚无会话上下文，事件直接丢弃。
+    if (!run || this.connection !== connection) return;
+    if (!run.activeSession) {
+      // History is never forwarded; retain only latest setup metadata per session.
+      if (['config_option_update', 'available_commands_update', 'current_mode_update', 'session_info_update'].includes(u.sessionUpdate)) {
+        const key = `${sessionId}:${u.sessionUpdate}`;
+        if (!run.pending.has(key) && run.pending.size >= 96) run.pending.delete(run.pending.keys().next().value!);
+        run.pending.set(key, { sessionId, update: u });
+      }
+      return;
+    }
+    if (sessionId !== run.activeSession) return;
+    if (run.live && u.sessionUpdate === 'session_info_update' && u._meta && sessionErrorCategory(u._meta) === 'connection') {
+      connection.close(new Error('Claude worker connection was lost'));
+      return;
+    }
+    if (u.sessionUpdate === 'current_mode_update') {
+      run.modeUpdate = u.currentModeId;
+      if (u.currentModeId !== run.requestedMode && u.currentModeId !== this.expectedMode) {
+        this.readySession = undefined;
+        if (run.live) {
+          connection.close(new Error('Permission mode changed unexpectedly'));
+          void this.stop().catch(() => {});
+          return;
+        }
+      }
+    }
+    if (u.sessionUpdate === 'config_option_update') { run.config = u.configOptions; run.hooks.onEvent?.({ type: 'config', options: run.config }); }
+    if (['available_commands_update', 'session_info_update'].includes(u.sessionUpdate) || (run.live && this.prompting && ['tool_call', 'tool_call_update', 'plan', 'usage_update', 'notice', 'async_task_spawned', 'async_task_state_update', 'async_task_progress'].includes(u.sessionUpdate))) {
+      run.hooks.onEvent?.({ type: 'update', update: u });
+    }
+    if (run.live && this.prompting && u.sessionUpdate === 'agent_message_chunk' && u.content.type === 'text') {
+      const bg = this.background;
+      let prefix = '';
+      if (bg?.waiting && u.content.text) {
+        // Child output is grouped in its native completion report. Keep the main follow-up readable.
+        if ((u._meta?.claudeCode as { parentToolUseId?: unknown } | undefined)?.parentToolUseId) return;
+        if (!bg.hasFollowupText) prefix = '\n\n';
+        bg.hasFollowupText = true;
+        bg.noteFollowup();
+      }
+      run.update(prefix + u.content.text);
+    }
+  }
+  /** prompt 响应携带的累计 token 用量转成 usage 事件，供 Bridge 落库；
+   *  usage 快照缺失时回退 _meta.quota.token_count。 */
+  private emitTurnUsage(response: { usage?: Record<string, unknown>; _meta?: unknown }) {
+    const onEvent = this.run?.hooks.onEvent;
+    if (!onEvent) return;
+    const num = (v: unknown) => typeof v === 'number' && Number.isFinite(v) ? v : 0;
+    const quotaToken = (response._meta as { quota?: { token_count?: Record<string, unknown> } } | undefined)?.quota?.token_count;
+    const usage = {
+      inputTokens: num(response.usage?.input_tokens) || num(quotaToken?.inputTokens),
+      cachedInputTokens: num(response.usage?.cache_read_input_tokens) || num(quotaToken?.cachedInputTokens),
+      cachedWriteTokens: num(response.usage?.cache_creation_input_tokens) || num(quotaToken?.cachedWriteTokens),
+      outputTokens: num(response.usage?.output_tokens) || num(quotaToken?.outputTokens),
+    };
+    if (usage.inputTokens || usage.outputTokens || usage.cachedInputTokens || usage.cachedWriteTokens) {
+      onEvent({ type: 'usage', usage });
+    }
+  }
+  // 30 秒只约束协议启动步骤。工具执行可能持续数小时，prompt 由 Bridge 总时限控制。
+  private requestOpts(signal?: AbortSignal) {
+    return { cancellationSignal: signal ? AbortSignal.any([signal, AbortSignal.timeout(30000)]) : AbortSignal.timeout(30000), stopWaitingOnCancel: true };
+  }
+  /** 环境变量白名单：只传 Adapter 运行所需变量；飞书密钥、NPM_TOKEN 等不会进入模型子进程。
+   *  证书变量供自签 CA 网关使用；APPDATA/LOCALAPPDATA/SYSTEMDRIVE 供 Windows 本地开发的工具链使用。 */
+  private buildEnv() {
+    const env = Object.fromEntries(Object.entries(process.env).filter(([k]) =>
+      /^(PATH|HOME|USERPROFILE|SYSTEMROOT|WINDIR|TEMP|TMP|COMSPEC|PATHEXT|HTTP_PROXY|HTTPS_PROXY|ALL_PROXY|NO_PROXY|LANG|LANGUAGE|LC_.*|TZ|ANTHROPIC_.*|CLAUDE_CONFIG_DIR|CLAUDE_CODE_SUBAGENT_MODEL|NPM_CONFIG_REGISTRY|NODE_EXTRA_CA_CERTS|SSL_CERT_FILE|SSL_CERT_DIR|APPDATA|LOCALAPPDATA|SYSTEMDRIVE)$/.test(k.toUpperCase())));
+    // Compose 可能注入空字符串。省略空网关地址，让 Claude 按自身配置解析路由。
+    const gateway = env.ANTHROPIC_BASE_URL?.trim();
+    if (gateway) env.ANTHROPIC_BASE_URL = gateway;
+    else delete env.ANTHROPIC_BASE_URL;
+    // 空的证书路径同样省略：Node 会把空文件路径当作加载失败而不是忽略。
+    for (const variable of ['NODE_EXTRA_CA_CERTS', 'SSL_CERT_FILE', 'SSL_CERT_DIR'] as const) {
+      const value = env[variable]?.trim();
+      if (value) env[variable] = value;
+      else delete env[variable];
+    }
+    return env;
+  }
+  /** 预热：提前启动 Adapter 并完成 initialize，首个任务直接复用该连接；失败不影响任务。 */
+  async preheat(signal?: AbortSignal): Promise<void> {
+    if (this.connection || this.stopping) return;
+    try {
+      await this.connect(signal);
+      this.preheated = true;
+      this.armPreheatExpiry();
+    } catch (error) { await this.stop(); throw error; }
+  }
+  private armPreheatExpiry() {
+    this.clearPreheatTimer();
+    this.preheatTimer = setTimeout(() => {
+      this.preheatTimer = undefined;
+      if (this.preheated && this.connection) void this.stop().catch(() => {});
+    }, this.preheatTtlMs);
+    this.preheatTimer.unref?.();
+  }
+  private clearPreheatTimer() {
+    if (this.preheatTimer) { clearTimeout(this.preheatTimer); this.preheatTimer = undefined; }
+  }
   async prompt(sessionId: string, text: string, attachments: PromptAttachment[] = []) {
     if (!this.connection || this.readySession !== sessionId) throw new Error('Runtime not ready');
     if (attachments.some(a => a.type === 'image') && !this.image) throw new Error('Native image input unavailable');
+    if (attachments.some(a => a.type === 'resource') && !this.embedded) throw new Error('PDF attachment unavailable');
     // The Adapter may answer this prompt while Claude still has background work.
     const prompt: import('@agentclientprotocol/sdk/unstable').ContentBlock[] = [{ type: 'text', text }, ...attachments];
     const connection = this.connection;
@@ -263,10 +431,12 @@ export class AcpRuntime implements Runtime {
     this.background = background;
     this.prompting = true;
     try {
-      const { stopReason, _meta } = await connection.agent.request('session/prompt', { sessionId, prompt });
+      const response = await connection.agent.request('session/prompt', { sessionId, prompt }) as { stopReason: string; usage?: Record<string, unknown>; _meta?: unknown };
+      const { stopReason, _meta } = response;
+      this.emitTurnUsage(response);
       if (stopReason === StopReason.EndTurn && _meta && sessionErrorCategory(_meta)) {
         // AIR reports certain provider errors as an end_turn carrying failure metadata.
-        throw new Error('Claude prompt failed');
+        throw new ClaudeFailureError(sessionFailure(_meta));
       }
       if (stopReason !== StopReason.EndTurn || !background.tracked) return stopReason;
       background.waiting = true;
@@ -288,10 +458,17 @@ export class AcpRuntime implements Runtime {
       }
     }
   }
+  /** 单独停止一个后台任务；返回 Adapter 的 stopped 应答。 */
+  async stopAsyncTask(sessionId: string, asyncTaskId: string): Promise<boolean> {
+    if (!this.connection || this.readySession !== sessionId) throw new Error('Runtime not ready');
+    const result = await this.connection.agent.request('_session/async_task/stop', { sessionId, asyncTaskId }, { cancellationSignal: AbortSignal.any([this.lifetime.signal, AbortSignal.timeout(30000)]), stopWaitingOnCancel: true }) as { stopped?: unknown };
+    return result?.stopped === true;
+  }
   async steer(sessionId: string, text: string, attachments: PromptAttachment[] = []): Promise<'injected' | 'promptRequired'> {
     if (!this.connection || this.readySession !== sessionId) throw new Error('Runtime not ready');
     if (!this.steering) throw new Error('Native steering unavailable');
     if (attachments.some(a => a.type === 'image') && !this.image) throw new Error('Native image input unavailable');
+    if (attachments.some(a => a.type === 'resource') && !this.embedded) throw new Error('PDF attachment unavailable');
     const result = await this.connection.agent.request('_session/steering', {
       sessionId, prompt: [{ type: 'text', text }, ...attachments], _meta: { steering: { idleBehavior: 'promptRequired' } },
     }, { cancellationSignal: AbortSignal.any([this.lifetime.signal, AbortSignal.timeout(30000)]), stopWaitingOnCancel: true });
@@ -311,6 +488,12 @@ export class AcpRuntime implements Runtime {
     this.lifetime.abort();
     this.steering = false;
     this.image = false;
+    this.embedded = false;
+    this.expectedMode = undefined;
+    this.preheated = false;
+    this.clearPreheatTimer();
+    this.run = undefined;
+    this.negotiated = undefined;
     const child = this.process;
     const connection = this.connection;
     const closeSession = this.closeSupported ? this.closeSession : undefined;

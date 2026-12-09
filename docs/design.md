@@ -64,7 +64,7 @@ sequenceDiagram
       B->>B: 入队并回执编号
       Note over B: 当前任务结束并保存结果后，队首进入执行
     end
-    R->>A: new / load + set_mode + prompt
+    R->>A: new / resume|load + set_mode + prompt
     A-->>R: 文本、工具、计划、提问事件
     R-->>B: 事件回调
     B->>DB: 保存终态与结果
@@ -178,11 +178,11 @@ flowchart TD
 
 实现仅接收 sender_type=user 的事件。群聊要求在 mentions 中包含配置机器人的 open_id，移除对应 mention 占位文本后执行。平台已推送的未 @ 回复，只在 parent_id 精确关联本人提问时进入普通回答流程。ADMIN_USERS 不自动获得普通消息执行权限。白名单与附件类型见[消息规则](usage.md#消息规则)。
 
-原始 content 字符串最多 64,000 个 UTF-16 码元，解析后的 text 最多 16,000 个 UTF-16 码元，长度检查发生在移除 mention 之前。图片和文件事件只先保存资源元数据，鉴权并调度执行后才从飞书下载；流式累计上限为图片 5 MiB、UTF-8 文本 256 KiB，不写入工作区。附件准备最多 30 秒并受任务取消约束。超长、损坏或其他不支持的消息对符合接入规则的白名单用户返回拒绝提示，不截断指令后执行。无效事件、空文本和未获授权消息被忽略。
+原始 content 字符串最多 64,000 个 UTF-16 码元，解析后的 text 最多 16,000 个 UTF-16 码元，长度检查发生在移除 mention 之前。图片和文件事件只先保存资源元数据，鉴权并调度执行后才从飞书下载；流式累计上限为图片 5 MiB、UTF-8 文本 256 KiB、按文件名识别的 PDF 10 MiB，不写入工作区。附件准备最多 30 秒并受任务取消约束。PDF 以 resource 内容块发送，要求运行时协商 embeddedContext 能力，缺失时任务失败并提示。超长、损坏或其他不支持的消息对符合接入规则的白名单用户返回拒绝提示，不截断指令后执行。无效事件、空文本和未获授权消息被忽略。
 
 ### 命令路由
 
-命令的完整列表与用户可见行为以[命令](usage.md#命令)为准，本节只说明调度语义。Bridge 保留命令在普通任务接纳前由 `commands.ts` 统一识别并分流：任务、队列、结果和状态类命令不进入模型；管理查询、`/answer`、`/skip` 和引导不占队列容量，队列满时仍可执行；`/new` 立即检查当前会话，存在未完成任务时拒绝；未识别的 slash 输入按普通输入路由，精确回复本人提问时则交给表单处理；/queue <内容> 提交独立任务，内容不再按管理命令执行。原生能力命令由 `agent-features.ts` 在能力协商后校验和转换，不创建第二套队列。
+命令的完整列表与用户可见行为以[命令](usage.md#命令)为准，本节只说明调度语义。Bridge 保留命令在普通任务接纳前由 `commands.ts` 统一识别并分流：任务、队列、结果、状态、任务历史（/tasks）、重试（/retry）、文件回传（/file）和后台任务（/bg）类命令不进入模型；管理查询、`/answer`、`/skip` 和引导不占队列容量，队列满时仍可执行；`/new` 立即检查当前会话，存在未完成任务时拒绝；`/retry` 把已保存原文的失败任务作为新任务重新接纳（忙时按显式入队处理），普通输入与重试共用同一条接纳路径；`/file` 经 realpath 把读取限制在真实工作区根内并按类型限大小，上传与回传 uuid 由内容派生以支持幂等重试；未识别的 slash 输入按普通输入路由，精确回复本人提问时则交给表单处理；/queue <内容> 提交独立任务，内容不再按管理命令执行。`/result`、`/cancel` 和 `/retry` 接受完整任务编号或会话内唯一的至少 4 位前缀，歧义时拒绝。原生能力命令由 `agent-features.ts` 在能力协商后校验和转换，不创建第二套队列。
 
 状态查询的可见范围和无任务时的回复见[命令](usage.md#命令)。最近输出仅统计非空的 agent_message_chunk 文本，不代表工具心跳，不据此推断停滞或完成百分比。
 
@@ -195,15 +195,15 @@ flowchart TD
 1. 鉴权后处理控制命令与拒绝输入，独立去重。非显式排队的普通文字优先回答待答问题，否则执行中补充本人当前任务，空闲时进入任务接纳。/queue <内容> 跳过回答与引导，将其内容作为独立任务；单独 /queue 仍是查询。回答和引导仅登记消息去重，不创建任务记录。
 2. 正常任务在 BEGIN IMMEDIATE 事务内同时插入去重记录和 running（空闲）或 queued（繁忙）任务。事务失败整体回滚并提示重新发送。队列满时仅消费消息去重键，明确告知未接纳。队列项的 prompt 仅在内存中保留。
 3. 事务成功后设置全局 active，启动执行时限计时；按回复模式启动后台通知或流式进度计时器。只有 stream 模式添加 Typing，反馈失败仍继续执行。
-4. 每项任务建立运行时并 initialize；同一任务内的连续 prompt 使用同一连接。协议版本保持 ACP v1，跨任务通过持久化 session ID 恢复上下文。
-5. 有会话映射时优先协商 session/resume，其次 loadSession；不能恢复则抛出 SessionRestoreError，保留映射及本条未执行文字，不调用 session/new 静默替换上下文。
+4. 每项任务建立运行时并 initialize；同一任务内的连续 prompt 使用同一连接。服务启动后在后台预热一次 Adapter 连接（完成 initialize、不建会话），首个任务直接复用；预热连接闲置十分钟自动回收，预热失败只记录日志，首个任务按需冷启动。协议版本保持 ACP v1，跨任务通过持久化 session ID 恢复上下文。
+5. 有会话映射时优先协商 session/resume，其次 loadSession；协商支持 session/status 时先确认转录仍在，确证不存在则解除绑定并提示重新发送（SessionMissingError），不调用 session/new。其余恢复失败抛出 SessionRestoreError，保留映射及本条未执行文字，不调用 session/new 静默替换上下文。
 6. 建立权限模式后保存会话 ID，再发送 prompt。当前任务的补充缓冲最多 20 条，按顺序处理；已确认未注入的 promptRequired 输入及原生命令在同一会话进入后续 prompt，继续占有当前工作区锁且不重置总时限。未知投递结果不重发。
-7. 收到 end_turn 后，如果本轮有已跟踪的 Claude 后台任务，继续消费事件直到后台终态和会话空闲。成功标记 completed；取消响应标记 cancelled，后台任务失败或停止、达到执行或输出限制、模型拒绝、未知结束原因及执行异常标记 failed。非正常结束保留部分输出并附原因，供 /result 取回。所有终态均等待运行进程清理。清理失败时停止接受新消息，并保留运行进程句柄以便再次清理。
+7. 收到 end_turn 后，如果本轮有已跟踪的 Claude 后台任务，继续消费事件直到后台终态和会话空闲；后台工作在空闲后静默结束时，5 秒宽限内没有后续汇总即按已收到的终态收敛。成功标记 completed；取消响应标记 cancelled，后台任务失败或停止、达到执行或输出限制、模型拒绝、未知结束原因及执行异常标记 failed；Adapter 以 end_turn 附带 AIR 结构化失败时，按失败类别（登录状态异常、用量限制、上下文耗尽等）呈现原始说明。非正常结束保留部分输出并附原因，供 /result 取回。所有终态均等待运行进程清理。清理失败时停止接受新消息，并保留运行进程句柄以便再次清理。
 8. 执行结束后，先清理 Adapter；随后在同一事务中保存终态与最终文本，刷新会话时间并释放工作区。同步将队首 queued 改为 running 并设置 active，保持 FIFO。入队回执与执行并行，最终回复等待本任务的回执及在途进度消息。不同任务的飞书回复可并行投递。队列启动落库或进程清理失败时停止调度并中断剩余队列。Bridge 通知入口停止服务并以非零状态退出，由部署环境重启实例。
 
 所有任务结束时先关闭 Adapter 再交接工作区。运行时订阅 Claude 后台任务及空闲事件，等待本轮后台工作和后续汇总结束后再清理。跨任务使用独立进程，隔离迟到事件并约束执行时限。若协商支持 session/close，先有界请求关闭再终止进程；未纳入 Claude 跟踪的进程可能随之终止。全局闲置满 SESSION_IDLE_TIMEOUT_MS 的清理保留为兜底，新任务等待已开始的闲置清理完成。stdout 用于 ACP，stderr 消费但不写业务日志。普通启动协议请求上限三十秒。
 
-会话映射保存 last_used_at，但不再按闲置时长删除；四小时仅为空闲资源清理兜底。/new 显式删除映射，/resume 选择本人历史，旧版无活动时间映射仍需显式恢复。查询和回执不刷新资源闲置计时。管理命令在任务接纳前处理，队列满仍可使用；本人有未完成任务时不能 /new。
+会话映射保存 last_used_at；闲置不删除，过期绑定随 DATA_RETENTION_MS 在启动清理时删除，四小时仅为空闲资源清理兜底。/new 显式删除映射，/resume 选择本人历史，旧版无活动时间映射仍需显式恢复。查询和回执不刷新资源闲置计时。管理命令在任务接纳前处理，队列满仍可使用；本人有未完成任务时不能 /new。
 
 TASK_TIMEOUT_MS 默认两小时、最大二十四小时，覆盖初始化、本轮后台任务、后续汇总及补充引起的后续 prompt。正文、补充和用户回答均不延长时限；没有独立的文字静默取消计时器。独立任务 FIFO 排队时间不计入执行时限。队列和补充均不跨服务重启自动重放。
 
@@ -211,30 +211,30 @@ TASK_TIMEOUT_MS 默认两小时、最大二十四小时，覆盖初始化、本�
 
 ## 持久化与恢复
 
-SQLite 开启 WAL，busy_timeout 为 5 秒。使用 CREATE TABLE IF NOT EXISTS 初始化，并用 PRAGMA user_version 记录迁移。旧数据库缺少 last_used_at 时新增该列。旧行保留 NULL，普通任务会创建新会话。
+SQLite 开启 WAL，busy_timeout 为 5 秒。使用 CREATE TABLE IF NOT EXISTS 初始化，并用 PRAGMA user_version 记录迁移。旧数据库缺少 last_used_at 时新增该列。旧行不再隐式恢复，普通任务会创建新会话。
 
 | 表 | 保存内容与语义 |
 |---|---|
 | messages | 去重键和接收时间；不保存消息正文 |
-| sessions | 会话键到 ACP session ID 的映射及 last_used_at 活动时间；闲置不删除绑定 |
+| sessions | 会话键到 ACP session ID 的映射及 last_used_at 活动时间；闲置不删除绑定，启动清理随保留期删除过期与无时间戳绑定 |
 | session_history | Bridge 创建或恢复过的会话 ID、所属会话键和最近使用时间；只在所属用户/聊天/话题内列出 |
 | session_preferences | 会话键对应的 model、effort、mode 偏好，运行时验证支持后生效 |
-| tasks | 任务 ID、会话键、消息去重键、状态和时间；新建进入 running 或 queued |
+| tasks | 任务 ID、会话键、消息去重键、状态、时间、执行进度快照（最近 10 个工具与至多 20 个改动文件，节流 1 秒写入）和任务原文 prompt（/tasks 预览与 /retry 使用，随任务行按保留期清理）；新建进入 running 或 queued |
 | results | 任务 ID、最终发送文本、pending/sent/failed 投递状态、投递轮次数 attempts |
 
-tasks 使用 queued/running/completed/failed/cancelled/interrupted。启动在同一事务内将遗留 queued/running 任务改为 interrupted，刷新 at 并为缺少结果的任务保存中断通知。queued 通知说明任务未执行。running 通知说明任务可能已执行部分或全部操作，请先检查工作区。中断通知和遗留 pending 结果的投递状态均标记为 failed，供 /result failed 取回。启动时不自动重放任务或补发结果。正常停止时先从内存移走全部等待项并同步记录 interrupted 结果，再尽力发送通知。取消排队任务保存 cancelled 结果。
+tasks 使用 queued/running/completed/failed/cancelled/interrupted。启动在同一事务内将遗留 queued/running 任务改为 interrupted，刷新 at 并为缺少结果的任务保存中断通知。running 通知引用该任务最后写入的进度快照（中断前最近操作与已改动文件），queued 通知说明任务未执行。中断通知和遗留 pending 结果的投递状态均标记为 failed，供 /result failed 取回。启动时不自动重放任务或补发结果。正常停止时先从内存移走全部等待项并同步记录 interrupted 结果，再尽力发送通知。取消排队任务保存 cancelled 结果。
 
 /result 按会话键和结果写入顺序查询最近已保存结果，可能是当前运行任务之前的结果；取消较晚提交的排队任务不会遮住随后完成的当前任务答案。带任务编号时按同一会话键精确查找；failed 按写入顺序查找投递失败的结果。每次完整结果投递结束后 attempts 加一，含用户重取。任一次投递成功即保留 sent 状态。回复正文与任务终态同事务保存（会话恢复附注仅用于本次任务投递）；若数据库不可写，则记录错误并尽力发送，不能保证结果持久化。
 
-SQLite 不保存完整模型历史；Adapter 历史目录需另行持久化。启动标记中断后按 DATA_RETENTION_MS（默认三十天）清理 messages、tasks、results 和 session_history；tasks/results 按最后状态变更计时，保留任务的去重键一并保留。清理不删除 session_preferences 或当前会话映射；/new 显式解除映射。去重键清理后再次送达的旧事件可能重新接纳。
+SQLite 不保存完整模型历史；Adapter 历史目录需另行持久化。启动标记中断后按 DATA_RETENTION_MS（默认三十天）清理 messages、tasks、results、session_history 和 sessions 中的过期绑定（无时间戳绑定一并删除）；tasks/results 按最后状态变更计时，保留任务的去重键一并保留。运行期间按固定间隔（24 小时）重复同一次清理，失败只记录日志。清理仅保留 session_preferences；未过期的当前会话映射由 /new 显式解除。去重键清理后再次送达的旧事件可能重新接纳。
 
-仍有映射的无时间戳旧会话会在升级时迁移到 session_history，历史保留期从迁移时间起算。这些会话需通过 /resume 显式选择，过期后从历史中清理。
+无时间戳旧会话在升级时迁移到 session_history（历史保留期从迁移时间起算）并解除旧映射；这些会话需通过 /resume 显式选择，过期后从历史中清理。
 
 ## 权限约束
 
 new/resume/load 均传入 _meta.claudeCode.options.allowDangerouslySkipPermissions=true。默认返回会话必须声明支持 bypassPermissions，并成功响应 session/set_mode(bypassPermissions)，之后才允许 prompt。用户显式 /mode plan 时要求支持并确认 plan 模式，不退回执行模式。缺少模式、设置失败或运行时切换到非请求模式时终止任务，不退回逐条手动审批。模型及 effort 按原生配置选项验证。ACP 会话和容器内 CLI 共用署名配置，关闭提交、PR 的自动署名及会话链接。Bridge 另向 Claude Code 的原生系统提示追加默认省略署名的约定，覆盖新建与恢复会话。
 
-此部署采用 Claude Code 免审批执行：白名单用户启动的任务可直接在容器用户权限下读写文件和执行命令。Bridge 不逐条代点允许；意外收到 session/request_permission 时直接 cancelled，不发送卡片或等待审批。Bridge 不提供客户端文件/终端 ACP 能力，读写和命令由 Agent 自身工具执行。cwd 不是沙箱，所有用户必须获授权访问容器可读写的资源。
+此部署采用 Claude Code 免审批执行：白名单用户启动的任务可直接在容器用户权限下读写文件和执行命令。Bridge 不逐条代点允许；意外收到 session/request_permission 时直接 cancelled，不发送卡片或等待审批，取消文案点名被拒的工具。唯一例外是计划模式：Claude 调用 ExitPlanMode 时，Bridge 把计划正文单独发到聊天，并以编号提问收集批准或继续规划；批准 exit-plan-bypass 后 Adapter 合法地切换权限模式，运行时接受这次模式更新并把会话偏好切回执行模式，跳过或超时则结束本轮任务，不代用户继续规划。Bridge 不提供客户端文件/终端 ACP 能力，读写和命令由 Agent 自身工具执行。cwd 不是沙箱，所有用户必须获授权访问容器可读写的资源。
 
 普通信息问题通过 elicitation/create 处理，不作为工具授权。每个请求绑定用户会话和请求编号，平台父消息 ID 与提问、草稿、核对摘要关联。群聊的提问、回复入口和等待提示指引用户 @机器人。平台已推送的未 @ 消息须精确关联本人问题，才进入普通回答流程。已识别的过期回复会在引导和任务接纳前被拦截，包括通常作为普通输入的 slash 指令。已明确发给机器人的保留命令和显式 `/queue` 保持优先。表单支持字段校验、选项加备注、多项修改、部分跳过和核对提交；完整 JSON 可直接提交。请求超时、取消或任务结束释放等待。
 
@@ -250,7 +250,7 @@ POSIX 启动独立进程组：先 SIGTERM，最多等待 1.5 秒；仍存活则 
 
 ## 输出、投递与诊断
 
-只转发 agent_message_chunk 的文本，不转发内部思考内容。输出缓存保留末尾 24,000 个 Unicode 码点，超限时在正文前加截断提示；最终保存相同文本。stream 模式下每 250 毫秒至多提交一次累计快照，新输出在上次更新进行中合并，不并发修改卡片；最终结果等待在途进度结束后投递，避免旧进度覆盖最终内容。不附带任务 ID 或原始 stopReason；取消或非正常结束响应保留部分输出时，会附明确的原因提示。
+只转发 agent_message_chunk 的文本，不转发内部思考内容。客户端声明 session.notices 后，Adapter 的 Advisory 提示（如 API 重试、MCP 启动失败）以 notice 更新送达，仅在无活动工具时作为状态行展示，不混入回答正文。输出缓存保留末尾 24,000 个 Unicode 码点，超限时在正文前加截断提示；最终保存相同文本。stream 模式下每 250 毫秒至多提交一次累计快照，新输出在上次更新进行中合并，不并发修改卡片；最终结果等待在途进度结束后投递，避免旧进度覆盖最终内容。不附带任务 ID 或原始 stopReason；取消或非正常结束响应保留部分输出时，会附明确的原因提示。
 
 首次有正文、ACP 活动、兜底状态或最终结果时调用 cardkit.v1.card.create 创建 card_json，schema=2.0、config.streaming_mode=true，body 包含 element_id=content 的 Markdown 元素。通过 im.message.reply 发送 msg_type=interactive 的卡片引用，再调用 cardkit.v1.cardElement.content 更新文本，以递增 sequence 和独立操作 UUID 控制顺序。正文出现前展示活动摘要。之后只发送可继续追加的累计正文预览，最多取开头 3,000 个码点，避免状态变化、换行分片及缓存截断反复替换已显示的正文。最终结果写入首片后清除单独的后台状态，再调用 card.settings 关闭 streaming_mode，并设置最多 100 个码点的摘要。清除后台状态遇到可重试错误时，在当前投递窗口内以相同的 sequence 和 UUID 再尝试一次。清理仍失败时保留已确认的首片，继续关闭卡片并投递剩余分片或终态提醒。关闭失败时记录日志，任务清理阶段再以 3 秒窗口尝试关闭。卡片状态保存在当前任务内存中。
 
@@ -268,7 +268,7 @@ CardKit 创建或正文更新失败，或卡片引用发送被 API 明确永久�
 
 日志记录任务 ID、阶段、安全错误类别/代码和投递分类，不输出原始异常、请求头、prompt 或环境变量。首次注册还会向标准输出打印有时效的授权二维码和链接，能够访问日志的人可使用该链接，应限制首次启动日志的访问。
 
-飞书 Client/WSClient 使用静默 logger，EventDispatcher 仍使用 SDK 默认日志。Feishu.start 校验 App ID 格式后等待 onReady，首次连接最多等待 30 秒；SDK 启动拒绝、onError 或超时均关闭连接并拒绝启动。main 仅在就绪且未收到退出信号后记录 AgentBridge started。运行期间的终止性 onError 记录固定脱敏错误，关闭连接，触发 main 停机并将退出码设为 1；Compose 可据此重启。可恢复断线由 SDK 重连，并记录重连中/已恢复日志。stop 会拒绝尚未完成的启动等待，关闭后的迟到就绪回调被忽略。就绪仅证明 WS 已连接，不证明应用消息权限及事件订阅正确，仍需实际收发验收。
+飞书 Client/WSClient 使用静默 logger，EventDispatcher 仍使用 SDK 默认日志。Feishu.start 校验 App ID 格式后等待 onReady，首次连接最多等待 30 秒；SDK 启动拒绝、onError 或超时均关闭连接并拒绝启动。main 仅在就绪且未收到退出信号后记录 AgentBridge started。运行期间的终止性 onError 记录固定脱敏错误，关闭连接，触发 main 停机并将退出码设为 1；Compose 可据此重启。可恢复断线由 SDK 重连，并记录重连中/已恢复日志；重连中持续超过 FEISHU_DISCONNECT_LIMIT_MS 时看门狗主动停机退出。stop 会拒绝尚未完成的启动等待，关闭后的迟到就绪回调被忽略。就绪仅证明 WS 已连接，不证明应用消息权限及事件订阅正确，仍需实际收发验收。
 
 ## 配置契约
 
@@ -284,13 +284,15 @@ CardKit 创建或正文更新失败，或卡片引用发送被 API 明确永久�
 | WORKSPACE_ROOT | 本地 Node 必填，取消 .env.example 中的注释并设置已存在的绝对目录；相对路径由 Bridge 进程 cwd 解析。Docker 镜像默认 /data/workspace |
 | WORKSPACE_PROJECT | 默认 .，解析后的目录必须存在且位于 WORKSPACE_ROOT 内；Compose 从部署环境读取，用于选择 /data/workspace 内的项目 |
 | DATABASE_PATH | 本地默认 data/agentbridge.db，Docker 镜像默认 /data/bridge/agentbridge.db |
-| DATA_RETENTION_MS | 默认 2592000000（30 天）；范围 86400000–31536000000；启动时清理更早的去重、任务、结果与会话历史行；Compose 显式映射 |
+| DATA_RETENTION_MS | 默认 2592000000（30 天）；范围 86400000–31536000000；启动时清理更早的去重、任务、结果、会话历史与会话绑定行；Compose 显式映射 |
 | TASK_TIMEOUT_MS | 默认 7,200,000（2 小时）；范围 1,000–86,400,000；Compose 显式映射，可通过部署环境覆盖 |
 | TASK_REPLY_MODE | 默认 stream：短暂 Typing、ACP 活动与正文流式卡片；auto 兼容短任务直接返回、长任务通知一次；background 始终先回执 |
 | TASK_BACKGROUND_NOTICE_MS | stream 可见反馈兜底和终态提醒阈值 / auto 通知延迟，默认 5000；可设 10000，范围 1000–60000；从实际执行开始计时，Compose 显式映射 |
 | SESSION_IDLE_TIMEOUT_MS | 默认 14400000（4 小时）；范围 60000–604800000；全局空闲资源清理兜底，ACP v1 任务结束即回收进程，保留会话绑定，Compose 显式映射 |
 | CLAUDE_RUNTIME_CONFIG | 可选 JSON 文件路径，支持 mcpServers/maxTurns/maxBudgetUsd；相对工作区解析，Compose 显式映射；不回显凭据 |
 | CANCEL_GRACE_MS | 默认 5,000；范围 100–30,000；两份 Compose 显式透传 |
+| QUEUE_PER_SESSION_LIMIT | 单会话等待队列上限，默认 5；范围 1–20；超出时本条不接收且消费去重键；两份 Compose 显式映射 |
+| FEISHU_DISCONNECT_LIMIT_MS | 飞书长连接停留在重连中的上限，默认 600000（10 分钟）；范围 60000–3600000；超过后服务主动退出交给部署环境重启；两份 Compose 显式映射 |
 | ANTHROPIC_BASE_URL | 选填 HTTP(S) 网关基址。缺失或为空白时交由 Claude 解析路由，非空但格式错误时拒绝启动 |
 | ANTHROPIC_AUTH_TOKEN / ANTHROPIC_API_KEY | Bridge 不校验是否设置；按网关选择 Bearer 或 x-api-key 凭证 |
 | ANTHROPIC_MODEL | Bridge 不校验是否设置；部署时填写网关可用的主模型 ID |
@@ -331,10 +333,11 @@ Agent 子进程仅获得运行所需的系统路径、临时目录、HOME/USERPR
 | 注册参数、二维码、HTTP 取消与脱敏 | [feishu-registration.test.ts](../test/feishu-registration.test.ts) |
 | 无网关、无绑定时 --check，网关格式错误时不注册，运行期终止错误触发非零退出 | [startup.test.ts](../test/startup.test.ts)，替换网络入口验证主流程，不连接真实 WS |
 | WS 就绪等待、终止失败、超时、停机及无效 App ID | [feishu-lifecycle.test.ts](../test/feishu-lifecycle.test.ts)，SDK HTTP 和生命周期回调使用替身，不连接真实飞书 |
-| 路径、事务、持久化 | [core.test.ts](../test/core.test.ts) |
+| 路径、事务、持久化与保留期清理 | [core.test.ts](../test/core.test.ts)、[retention.test.ts](../test/retention.test.ts) |
 | 鉴权、互斥、取消、结果重试与取回 | [bridge.test.ts](../test/bridge.test.ts) |
 | FIFO 队列、自动回复时机、4 小时闲置回收 | [queue.test.ts](../test/queue.test.ts)、[background-reply.test.ts](../test/background-reply.test.ts)、[session-idle.test.ts](../test/session-idle.test.ts) |
 | ACP 活动与等待回答反馈、5 秒兜底、迟到事件、Typing 清理和落盘失败保护 | [acp-feedback.test.ts](../test/acp-feedback.test.ts)、[task-feedback.test.ts](../test/task-feedback.test.ts) |
+| 后台任务终态收敛、空闲宽限与补充缓冲 | [claude-background.test.ts](../test/claude-background.test.ts)、[conversation-inputs.test.ts](../test/conversation-inputs.test.ts) |
 | 原生命令、事件投影、交互问题和配置 | [native-commands.test.ts](../test/native-commands.test.ts)、[agent-state.test.ts](../test/agent-state.test.ts)、[interactions.test.ts](../test/interactions.test.ts)、[runtime-config.test.ts](../test/runtime-config.test.ts) |
 | 原生能力协商、模式、署名设置及附件输入 | [runtime-capabilities.test.ts](../test/runtime-capabilities.test.ts)、[attachments.test.ts](../test/attachments.test.ts) |
 | 结束原因、部分输出和失败清理后继续队列 | [stop-reason.test.ts](../test/stop-reason.test.ts) |
@@ -345,6 +348,7 @@ Agent 子进程仅获得运行所需的系统路径、临时目录、HOME/USERPR
 | CardKit 生命周期、降级、长文续发去重与 Markdown 代码围栏 | [feishu-replies.test.ts](../test/feishu-replies.test.ts)，含模拟一小时后远端拒绝流式更新的最终回传 |
 | 日志脱敏和有界等待 | [diagnostics.test.ts](../test/diagnostics.test.ts)、[timeout.test.ts](../test/timeout.test.ts) |
 | 安装的真实 Adapter 协商 | [adapter.test.ts](../test/adapter.test.ts)，不调用模型 |
+| 真实 Adapter 会话生命周期与 Bridge 依赖的能力字段 | [adapter-contract.test.ts](../test/adapter-contract.test.ts)，不调用模型；每日定时任务在最新版 Adapter/SDK 上重跑全量测试以暴露上游漂移 |
 | 实际产物启动、模块加载、配置和 Adapter 路径 | [smoke.mjs](../scripts/smoke.mjs)，不连接外部服务 |
 
 本地验证命令为 pnpm typecheck、pnpm test、pnpm build、pnpm test:bundle。上述命令已在 Windows 上验证，测试覆盖上述行为；workflow 通过 actionlint 静态检查。Linux 清理分支由受控进程组替身验证，实时验证结果以当前提交的 CI 为准。

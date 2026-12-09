@@ -372,3 +372,19 @@ test('result retrieves an older failed delivery by ID and keeps results scoped t
     assert.deepEqual(f.prompts, ['first', 'second']);
   } finally { releaseDelivery(); await f.close(); }
 });
+
+test('a single session cannot fill the whole queue; other sessions stay admitted', async () => {
+  const f = fixture(20);
+  (f.bridge.options as { queuePerSessionLimit?: number }).queuePerSessionLimit = 2;
+  const running = f.bridge.handle(message);
+  try {
+    await nextTurn();
+    for (let i = 0; i < 3; i++) await f.bridge.handle({ ...message, id: `same-${i}`, text: `/queue same ${i}` });
+    assert.equal(f.queued().length, 2, 'only two queued tasks for one session');
+    assert.match(f.sent.at(-1)!.text, /单个会话.*上限|本会话/);
+    const other = f.bridge.handle({ ...message, id: 'other-1', user: 'v', text: '/queue other work' });
+    assert.equal(f.queued().length, 3, 'another session still queues');
+    await other;
+    f.finish(); await running;
+  } finally { await f.close(); }
+});

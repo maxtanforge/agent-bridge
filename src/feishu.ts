@@ -2,6 +2,7 @@
 import { AttachmentError, decodeAttachment } from './attachments.ts';
 import * as lark from '@larksuiteoapi/node-sdk';
 import { AsyncLocalStorage } from 'node:async_hooks';
+import { createHash } from 'node:crypto';
 import { DeliveryError, deliveryFailure, apiDeliveryFailure } from './delivery-error.ts';
 import { z } from 'zod';
 import type { Logger } from 'pino';
@@ -66,6 +67,10 @@ export class Feishu implements Channel {
   private closed = true;
   private pendingStart?: { resolve(): void; reject(error: Error): void };
   private onFatal?: () => void;
+  /** 断开计时的起点；undefined 表示连接就绪。 */
+  private disconnectedSince?: number;
+  private disconnectLimitMs = 600000;
+  private watchdog?: ReturnType<typeof setInterval>;
   private readonly replies: FeishuReplies;
   constructor(appId: string, appSecret: string, bot: string, log: Logger) {
     this.appId = appId; this.bot = bot; this.log = log;
@@ -118,11 +123,20 @@ export class Feishu implements Channel {
     this.ws = new lark.WSClient({ ...options,
       onReady: () => {
         if (this.closed) return;
+        this.disconnectedSince = undefined;
         this.pendingStart?.resolve(); this.pendingStart = undefined;
       },
       onError: () => this.connectionFailed(),
-      onReconnecting: () => { if (!this.closed) this.log.warn('Feishu reconnecting'); },
-      onReconnected: () => { if (!this.closed) this.log.info('Feishu reconnected'); },
+      onReconnecting: () => {
+        if (this.closed) return;
+        this.disconnectedSince ??= Date.now();
+        this.log.warn('Feishu reconnecting');
+      },
+      onReconnected: () => {
+        if (this.closed) return;
+        this.disconnectedSince = undefined;
+        this.log.info('Feishu reconnected');
+      },
     });
   }
   private connectionFailed() {
@@ -136,7 +150,7 @@ export class Feishu implements Channel {
     else fatal?.();
   }
   async start(handle: (m: Inbound) => Promise<void>,
-    options: { onFatal?: () => void; timeoutMs?: number } = {}) {
+    options: { onFatal?: () => void; timeoutMs?: number; disconnectLimitMs?: number } = {}) {
     if (!this.closed) throw new Error('Feishu already started');
     if (!feishuAppIdSchema.safeParse(this.appId).success) throw new Error('Invalid Feishu app ID');
     const dispatcher = new lark.EventDispatcher({}).register({
@@ -147,6 +161,10 @@ export class Feishu implements Channel {
       },
     });
     this.closed = false; this.onFatal = options.onFatal;
+    this.disconnectLimitMs = options.disconnectLimitMs ?? 600000;
+    // 看门狗：SDK 长时间停留在重连中而没有 onError 时，主动退出交给部署环境重启。
+    this.watchdog = setInterval(() => this.checkConnection(), 30000);
+    this.watchdog.unref?.();
     const ready = new Promise<void>((resolve, reject) => { this.pendingStart = { resolve, reject }; });
     const deadline = setTimeout(() => this.connectionFailed(), options.timeoutMs ?? 30000);
     try {
@@ -154,8 +172,19 @@ export class Feishu implements Channel {
       await ready;
     } finally { clearTimeout(deadline); }
   }
+  /** 看门狗的判定；时间可注入以便测试。 */
+  checkConnection(now = Date.now()) {
+    if (this.closed || this.disconnectedSince === undefined) return;
+    if (now - this.disconnectedSince < this.disconnectLimitMs) return;
+    this.log.warn({ stage: 'feishu-watchdog' }, 'Feishu reconnecting exceeded the disconnect limit');
+    const fatal = this.onFatal;
+    this.stop();
+    fatal?.();
+  }
   stop() {
     this.closed = true; this.onFatal = undefined;
+    if (this.watchdog) { clearInterval(this.watchdog); this.watchdog = undefined; }
+    this.disconnectedSince = undefined;
     this.pendingStart?.reject(new Error('Feishu connection stopped')); this.pendingStart = undefined;
     this.ws.close({ force: true });
   }
@@ -227,4 +256,27 @@ export class Feishu implements Channel {
     } catch (error) { throw deliveryFailure(error); }
   }
   send(m: Inbound, text: string, signal?: AbortSignal) { return this.replies.send(m, text, signal); }
+  /** 上传工作区文件并回传到原消息：扩展名决定图片或文件通道；uuid 由内容派生以支持幂等重试。 */
+  async sendFile(m: Inbound, file: { name: string; data: Buffer }, signal?: AbortSignal) {
+    try {
+      signal?.throwIfAborted();
+      const uuid = createHash('sha256').update(file.data).update(file.name).digest('hex').slice(0, 32);
+      const image = /\.(png|jpe?g|gif|webp)$/i.test(file.name);
+      if (image) {
+        // SDK 的上传响应声明与运行时形状不一致，按运行时 { code, data } 处理。
+        const response = await this.signals.run(signal, () => this.client.im.image.create({ data: { image_type: 'message', image: file.data } })) as { code?: number; data?: { image_key?: string } };
+        if (response.code !== 0) throw apiDeliveryFailure(response.code);
+        const key = response.data?.image_key;
+        if (!key) throw new DeliveryError('missing_image_key', false);
+        await this.reply(m, 'image', JSON.stringify({ image_key: key }), uuid, signal);
+        return;
+      }
+      const fileType = file.name.toLowerCase().endsWith('.pdf') ? 'pdf' : 'stream';
+      const response = await this.signals.run(signal, () => this.client.im.file.create({ data: { file_type: fileType, file_name: file.name, file: file.data } })) as { code?: number; data?: { file_key?: string } };
+      if (response.code !== 0) throw apiDeliveryFailure(response.code);
+      const key = response.data?.file_key;
+      if (!key) throw new DeliveryError('missing_file_key', false);
+      await this.reply(m, 'file', JSON.stringify({ file_key: key }), uuid, signal);
+    } catch (error) { throw deliveryFailure(error); }
+  }
 }
