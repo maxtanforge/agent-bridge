@@ -4,6 +4,35 @@ Release Please 根据 Conventional Commits 在发布 PR 中维护此文件，版
 
 首个版本为 `package.json` 中的 `0.1.0`，对应 Git 标签 `v0.1.0` 和镜像标签 `0.1.0`。以下为接入版本管理时的能力记录，正式发布条目由 Release Please 在发布 PR 中生成。
 
+## [0.6.0](https://github.com/maxtanforge/agent-bridge/compare/v0.5.5...v0.6.0) (2026-12-09)
+
+
+### Features
+
+* accept PDF attachments as embedded resources ([4d31b05](https://github.com/maxtanforge/agent-bridge/commit/4d31b05a9941f0fe48b6cde82b6a1e8c3ca31af4))
+* approve Claude plans in chat during plan mode ([0d42d4b](https://github.com/maxtanforge/agent-bridge/commit/0d42d4b2a990ac3f7d8e0f206f6c5e3ff06f5fc5))
+* bound the queue per session ([82a01e5](https://github.com/maxtanforge/agent-bridge/commit/82a01e5f25d4b39891ff711410903a482eca0c80))
+* exit through onFatal when the Feishu connection stays down ([cf73ae9](https://github.com/maxtanforge/agent-bridge/commit/cf73ae9f1de72e3b587c289a45c901c1e9c70046))
+* list and stop background tasks individually ([2f23ce4](https://github.com/maxtanforge/agent-bridge/commit/2f23ce486d897764d8412eace23e746746958e0a))
+* number /sessions and resolve /resume by sequence or prefix ([9c67382](https://github.com/maxtanforge/agent-bridge/commit/9c673825e0da2c37046c09a96900a53a14c7fb0f))
+* persist per-task usage with /usage fallback and admin /stats ([1a5e2da](https://github.com/maxtanforge/agent-bridge/commit/1a5e2da1945df6729e692af82bdd1d29f7451409))
+* preheat the ACP adapter at startup ([0e425db](https://github.com/maxtanforge/agent-bridge/commit/0e425dbf6615905a351d82a3f9ab4d55834522af))
+* quote the last progress snapshot in restart interruption notices ([88fadf8](https://github.com/maxtanforge/agent-bridge/commit/88fadf80126af26b954f19ab2354735ef4741e4b))
+* richer status, notices, failure recovery hints and timeout notices ([352ceb8](https://github.com/maxtanforge/agent-bridge/commit/352ceb81417d670490a8318b6b8b51d2f5ce2084))
+* send workspace files back to the chat with /file ([2813499](https://github.com/maxtanforge/agent-bridge/commit/28134997fd7e9f83c2ac2e3426f9e086f0b41b36))
+* surface structured Claude failures, notices and transcript-aware restore ([6228ae5](https://github.com/maxtanforge/agent-bridge/commit/6228ae51a5fed4b513f00aebc8c0d0a58e89ddad))
+* sweep retention on a schedule, not only at startup ([0466ede](https://github.com/maxtanforge/agent-bridge/commit/0466ede090181721796604bf84d185ea03f26b18))
+* task history with short ids and retry ([a79aa63](https://github.com/maxtanforge/agent-bridge/commit/a79aa6355766094b7bbe017f40e028b0627f0ef3))
+* validate model and effort preferences and surface the reason ([ea2a98c](https://github.com/maxtanforge/agent-bridge/commit/ea2a98c5ef1c3243e8c54e10179f47249dd56db4))
+
+
+### Bug Fixes
+
+* **deps:** pin lockfile tarball URLs to registry.npmjs.org ([6c34267](https://github.com/maxtanforge/agent-bridge/commit/6c342671f54b8b5a556f64b3affb8c7b38d4eb39))
+* raise the native CLI version probe budget to 30 seconds ([1586209](https://github.com/maxtanforge/agent-bridge/commit/15862097ef21a172fe6ccca68bae9da505024555))
+* review pass on timeout tombstones, resume scope and shutdown ([ada597f](https://github.com/maxtanforge/agent-bridge/commit/ada597fcb4868acd950b72e9699106e38974e72a))
+* settle silent background tasks, stale card status and expired session bindings ([566117a](https://github.com/maxtanforge/agent-bridge/commit/566117ab6e7d33237fa9a03ea05a6cd5307cd498))
+
 ## [0.5.5](https://github.com/maxtanforge/agent-bridge/compare/v0.5.4...v0.5.5) (2026-12-03)
 
 
