@@ -277,3 +277,11 @@ test('notifications that arrive between tasks are dropped after release', async 
   assert.equal(await rt.prompt(session, 'delayed'), 'end_turn');
   assert.equal(first, 'live'); assert.equal(second, 'new task');
 }));
+
+test('a failed negotiated close reports the fallback reason', async () => scenario({ hangClose: true }, async rt => {
+  const fallbacks: string[] = [];
+  (rt as unknown as { options: { onReleaseFallback?: (info: { reason: string }) => void } }).options.onReleaseFallback = info => fallbacks.push(info.reason);
+  await rt.open(undefined, () => {}, permission);
+  await rt.release();
+  assert.deepEqual(fallbacks, ['close-failed']);
+}));

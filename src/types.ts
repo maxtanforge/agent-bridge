@@ -2,7 +2,7 @@
  *  依赖一律构造函数注入，接口集中在此以便测试以替身实现。 */
 import type { RequestPermissionRequest, RequestPermissionResponse, McpServer } from '@agentclientprotocol/sdk';
 import type { TaskReplyState } from './task.ts';
-import type { GroupLeftover } from './proc.ts';
+import type { GroupLeftover, GroupMember } from './proc.ts';
 
 /** 进入 Bridge 的规范化消息，由 feishu.ts 从平台事件归一化产生。 */
 export interface Inbound {
@@ -88,6 +88,8 @@ export interface RuntimeOptions {
   claudeConfigDir?: string;
   /** SIGKILL 之后仍在进程组里的进程；它们已收到致命信号，不会再执行代码，只用于记录。 */
   onLeftover?: (leftover: GroupLeftover) => void;
+  /** release() 退回完整终止时调用，只用于记录：协商的 close 失败，或 close 之后会话的进程仍在运行。 */
+  onReleaseFallback?: (info: { reason: 'close-failed' | 'group-remained'; error?: unknown; members?: GroupMember[] }) => void;
 }
 export interface Runtime {
   /**

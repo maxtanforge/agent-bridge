@@ -15,7 +15,7 @@ export const LOG_STAGES = [
   'feishu-connection', 'feishu-watchdog', 'feishu-reconnect', 'message-handling',
   'stream-create', 'stream-reply', 'stream-update', 'stream-activity', 'stream-activity-clear', 'stream-close',
   // main.ts / bootstrap.ts / diagnostics.ts
-  'startup', 'shutdown', 'preheat', 'retention-sweep', 'runtime-cleanup',
+  'startup', 'shutdown', 'preheat', 'retention-sweep', 'runtime-cleanup', 'session-close',
   'workspace-directory', 'state-directory', 'claude-config-directory', 'feishu-binding', 'database',
 ] as const;
 export type LogStage = (typeof LOG_STAGES)[number];

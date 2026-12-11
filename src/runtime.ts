@@ -559,7 +559,16 @@ export class AcpRuntime implements Runtime {
     const pending = (async () => {
       try {
         await connection.agent.request('session/close', { sessionId }, { cancellationSignal: AbortSignal.timeout(this.closeTimeoutMs), stopWaitingOnCancel: true });
-      } catch { return this.terminateAfterRelease(); }
+      } catch (error) {
+        this.options.onReleaseFallback?.({ reason: 'close-failed', error });
+        return this.terminateAfterRelease();
+      }
+      // close 应答远早于 CLI 真正退出：交接工作区前限时等它离开，等不到就退回完整终止。
+      const remaining = await this.settle(child.pid!);
+      if (remaining) {
+        this.options.onReleaseFallback?.({ reason: 'group-remained', members: remaining });
+        return this.terminateAfterRelease();
+      }
       this.preheated = true;
       return { leftover: 0, resident: true as const };
     })();
@@ -578,6 +587,22 @@ export class AcpRuntime implements Runtime {
   protected terminationTimeoutMs = 1500;
   /** 协商 session/close 的上限；stop() 与 release() 共用。 */
   protected closeTimeoutMs = 1000;
+  /** session/close 应答后等会话的 CLI 及其子进程退出的上限。 */
+  protected releaseSettleMs = 5000;
+  /** 仍在运行的会话进程（不含 Adapter 自身）；看不到进程组的平台返回 undefined。 */
+  protected sessionMembers(pgid: number): GroupMember[] | undefined {
+    if (!this.useProcessGroups) return undefined;
+    return this.groupMembers(pgid)?.filter(member => stateAlive(member.state) && member.pid !== pgid);
+  }
+  private async settle(pgid: number): Promise<GroupMember[] | undefined> {
+    const deadline = Date.now() + this.releaseSettleMs;
+    for (;;) {
+      const members = this.sessionMembers(pgid);
+      if (members === undefined || members.length === 0) return undefined;
+      if (Date.now() >= deadline) return members;
+      await new Promise(resolve => setTimeout(resolve, Math.min(25, Math.max(1, deadline - Date.now()))));
+    }
+  }
   /** stdin EOF 后等 Adapter 自行退出的上限；SDK 在 EOF 后先给 CLI 2 秒才发 SIGTERM。 */
   protected exitGraceMs = 2500;
   /** Linux：进程组内的成员；其它平台或 /proc 不可读时返回 undefined，存活判定回退到 kill(-pgid, 0)。 */

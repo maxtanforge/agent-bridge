@@ -431,3 +431,39 @@ test('failed spawn without a PID clears runtime state', async () => {
   await rt.stop();
   assert.equal(rt.process, undefined);
 });
+
+const closable = (rt: AcpRuntime) => {
+  const state = rt as unknown as { closeSupported: boolean; closeSession?: string };
+  state.closeSupported = true; state.closeSession = 'saved';
+  rt.connection = { signal: new AbortController().signal, close() {}, agent: { request: async () => ({}) } } as never;
+};
+test('release waits for the closed session’s processes to leave before the adapter is offered for reuse', async () => {
+  class Draining extends MemberRuntime {
+    polls = 0;
+    protected override groupMembers() {
+      const listed = super.groupMembers(); this.polls++;
+      queueMicrotask(() => { this.members = [{ pid: 123, state: 'S', name: 'node' }] }); // 首次轮询后 CLI 退出
+      return listed;
+    }
+  }
+  const rt = new Draining(); closable(rt);
+  rt.members = [{ pid: 123, state: 'S', name: 'node' }, { pid: 9, state: 'S', name: 'claude' }];
+  assert.deepEqual(await rt.release(), { leftover: 0, resident: true });
+  assert.ok(rt.polls >= 2, 'the CLI process was observed leaving');
+  assert.deepEqual(rt.signals, []);
+});
+test('release terminates the adapter when session processes remain after the bounded wait', async () => {
+  class Stuck extends MemberRuntime { protected override releaseSettleMs = 10; }
+  const fallbacks: Array<{ reason: string; members?: Array<{ pid: number }> }> = [];
+  const rt = new Stuck({ onReleaseFallback: info => fallbacks.push(info) }); closable(rt);
+  rt.members = [{ pid: 7, state: 'D', name: 'claude' }];
+  assert.deepEqual(await rt.release(), { leftover: 1, resident: false });
+  assert.deepEqual(rt.signals, ['SIGTERM', 'SIGKILL']);
+  assert.deepEqual(fallbacks.map(f => [f.reason, f.members?.map(m => m.pid)]), [['group-remained', [7]]]);
+});
+test('release does not wait where the process group cannot be observed', async () => {
+  const rt = new MemberRuntime(); closable(rt); rt.members = undefined;
+  const started = Date.now();
+  assert.deepEqual(await rt.release(), { leftover: 0, resident: true });
+  assert.ok(Date.now() - started < 200);
+});

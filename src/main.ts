@@ -37,6 +37,9 @@ async function main() {
     ...loadRuntimeConfig(base.CLAUDE_RUNTIME_CONFIG, cwd),
     claudeConfigDir: base.CLAUDE_CONFIG_DIR,
     onLeftover: leftover => log.warn({ ...leftover, stage: 'runtime-cleanup' }, 'Adapter processes remained after SIGKILL; they cannot run anymore'),
+    onReleaseFallback: info => log.warn({ stage: 'session-close', reason: info.reason, ...errorFacts(info.error),
+      ...(info.members ? { pids: info.members.map(member => member.pid), states: info.members.map(member => member.state).join(''), names: info.members.map(member => member.name) } : {}) },
+      'Session close did not leave a quiet process group; the adapter process was terminated instead'),
   });
   accessSync(runtime.entry);
   const databasePath = base.DATABASE_PATH;
