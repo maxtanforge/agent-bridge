@@ -43,23 +43,24 @@ test('legacy sessions without freshness timestamps are safely retired', () => {
 });
 
 function fixture() {
-  const db = new Store(':memory:'); const opened: (string | undefined)[] = []; let stops = 0;
+  const db = new Store(':memory:'); const opened: (string | undefined)[] = []; let stops = 0; let releases = 0;
   const runtime: Runtime = { async open(old) { opened.push(old); return old ?? `s-${opened.length}`; },
-    async prompt() { return 'end_turn'; }, async cancel() {}, async stop() { stops++; } };
+    async prompt() { return 'end_turn'; }, async cancel() {}, async stop() { stops++; },
+    async release() { releases++; return { leftover: 0, resident: true }; } };
   const bridge = new Bridge(db, runtime, { async send() {} },
     { adapterVersion: 'v', users: ['u'], admins: [], workspace: 'w', taskTimeout: idle * 2, cancelGrace: 10 });
-  return { db, runtime, bridge, opened, stops: () => stops };
+  return { db, runtime, bridge, opened, stops: () => stops, releases: () => releases };
 }
 
-test('task resources close immediately and idle fallback preserves the next task context', async t => {
+test('a finished task releases its session and the idle timer reclaims the adapter', async t => {
   t.mock.timers.enable({ apis: ['Date', 'setTimeout', 'setInterval'], now: 1700000000000 });
   const f = fixture();
   try {
     await f.bridge.handle(message);
-    assert.equal(f.stops(), 1);
-    t.mock.timers.tick(idle - 1); await nextTurn(); assert.equal(f.stops(), 1);
+    assert.equal(f.releases(), 1); assert.equal(f.stops(), 0);
+    t.mock.timers.tick(idle - 1); await nextTurn(); assert.equal(f.stops(), 0);
     await f.bridge.handle({ ...message, id: 'status', text: '/status' });
-    t.mock.timers.tick(1); await nextTurn(); assert.equal(f.stops(), 2);
+    t.mock.timers.tick(1); await nextTurn(); assert.equal(f.stops(), 1);
     assert.equal(f.db.session(f.bridge.key(message))!.acp, 's-1');
     await f.bridge.handle({ ...message, id: '2' });
     assert.deepEqual(f.opened, [undefined, 's-1']);
@@ -74,11 +75,12 @@ test('continuous work reuses the session and idle timing starts after long execu
     t.mock.timers.tick(idle - 1); await nextTurn();
     f.runtime.prompt = async () => { await new Promise<void>(resolve => { finish = resolve; }); return 'end_turn'; };
     const run = f.bridge.handle({ ...message, id: 'long' }); await nextTurn();
-    t.mock.timers.tick(idle + 1); await nextTurn(); assert.equal(f.stops(), 1);
+    t.mock.timers.tick(idle + 1); await nextTurn(); assert.equal(f.stops(), 0);
     finish(); await run;
     f.runtime.prompt = async () => 'end_turn';
     await f.bridge.handle({ ...message, id: 'after-long' });
     assert.deepEqual(f.opened, [undefined, 's-1', 's-1']);
+    assert.equal(f.releases(), 3);
   } finally { finish?.(); await f.bridge.stop(); f.db.close(); t.mock.timers.reset(); }
 });
 
@@ -110,6 +112,6 @@ test('cancelling the last queued task during its acknowledgement still schedules
     assert.equal(f.bridge.active, undefined);
     releaseAck(); await Promise.all([queued, cancel]);
     t.mock.timers.tick(idle); await nextTurn();
-    assert.equal(f.stops(), 2); assert.equal(f.opened.length, 1);
+    assert.equal(f.stops(), 1); assert.equal(f.opened.length, 1);
   } finally { finish?.(); releaseAck(); await f.bridge.stop(); f.db.close(); t.mock.timers.reset(); }
 });

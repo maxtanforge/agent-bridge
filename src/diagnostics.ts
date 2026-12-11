@@ -10,6 +10,7 @@ export const LOG_STAGES = [
   'idle-cleanup', 'claim', 'native-command', 'send-file', 'read-result', 'reset-session',
   'automatic-steering', 'enqueue', 'accept-task', 'timeout-cancel', 'unexpected-permission', 'running', 'version-reset',
   'plan-preference', 'plan-cancel', 'task-progress', 'execute', 'forget-session', 'cleanup',
+  'adapter-open',
   'record-usage', 'save-result', 'touch-session', 'acp-cancel', 'shutdown-cancel',
   // feishu.ts / feishu-replies.ts
   'feishu-connection', 'feishu-watchdog', 'feishu-reconnect', 'message-handling',

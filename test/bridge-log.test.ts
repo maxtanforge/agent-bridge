@@ -4,12 +4,18 @@ import pino from 'pino';
 import { Bridge } from '../src/bridge.ts';
 import { Store } from '../src/store.ts';
 import type { Runtime } from '../src/types.ts';
+import { setImmediate as nextTurn } from 'node:timers/promises';
 
 const m = { account: 'a', chat: 'c', thread: '', user: 'u', id: 'm', text: 'work' };
 const capture = () => {
   const entries: Record<string, unknown>[] = [];
   const log = { info: (fields: Record<string, unknown>, msg: string) => { if (msg === 'Task finished') entries.push(fields); },
     warn: () => {}, error: () => {} };
+  return { entries, log };
+};
+const captureAll = () => {
+  const entries: Array<Record<string, unknown> & { msg: string }> = [];
+  const log = { info: (fields: Record<string, unknown>, msg: string) => entries.push({ ...fields, msg }), warn: () => {}, error: () => {} };
   return { entries, log };
 };
 const options = { adapterVersion: 'v', users: ['u'], admins: [], workspace: 'w', taskTimeout: 10000, cancelGrace: 10 };
@@ -25,6 +31,7 @@ test('a completed task logs duration, stop reason and clean cleanup', async () =
     assert.equal(entries[0].status, 'completed');
     assert.equal(entries[0].stopReason, 'end_turn');
     assert.equal(entries[0].cleanup, 'clean');
+    assert.equal(entries[0].released, false); // 没有 release 的运行时沿用完整停止
     assert.equal(typeof entries[0].durationMs, 'number');
   } finally { await b.stop(); db.close(); }
 });
@@ -95,4 +102,45 @@ test('an unreadable adapter version (unknown) behaves as a mismatch', async () =
   const b = new Bridge(db, runtime, { async send() {} }, { ...options, adapterVersion: 'unknown' }, pino({ enabled: false }));
   try { await b.handle(m); assert.equal(openedWith, undefined); }
   finally { await b.stop(); db.close(); }
+});
+
+test('a finished task releases the session and keeps the adapter for the next task', async () => {
+  const { entries, log } = captureAll(); let stops = 0; let releases = 0;
+  const db = new Store(':memory:');
+  const runtime: Runtime = { async open() { return 's'; }, async prompt() { return 'end_turn'; }, async cancel() {}, async stop() { stops++; },
+    async release() { releases++; return { leftover: 0, resident: true }; } };
+  const b = new Bridge(db, runtime, { async send() {} }, options, log as never);
+  try {
+    await b.handle(m);
+    assert.equal(releases, 1); assert.equal(stops, 0, 'a normal finish no longer stops the runtime');
+    assert.equal(entries.find(e => e.msg === 'Task finished')!.released, true);
+    assert.equal(entries.find(e => e.msg === 'Task finished')!.cleanup, 'clean');
+    const opened = entries.find(e => e.msg === 'Adapter session opened')!;
+    assert.equal(opened.stage, 'adapter-open'); assert.equal(opened.resident, false); assert.equal(typeof opened.ms, 'number');
+  } finally { await b.stop(); db.close(); }
+});
+test('leftover session processes reported by release are logged as leftover:n', async () => {
+  const { entries, log } = captureAll();
+  const db = new Store(':memory:');
+  const runtime: Runtime = { async open() { return 's'; }, async prompt() { return 'end_turn'; }, async cancel() {}, async stop() {},
+    async release() { return { leftover: 2, resident: true }; }, lastOpenResident: true };
+  const b = new Bridge(db, runtime, { async send() {} }, options, log as never);
+  try {
+    await b.handle(m);
+    assert.equal(entries.find(e => e.msg === 'Task finished')!.cleanup, 'leftover:2');
+    assert.equal(entries.find(e => e.msg === 'Adapter session opened')!.resident, true);
+  } finally { await b.stop(); db.close(); }
+});
+test('a forced cancellation still stops the runtime instead of releasing it', async () => {
+  let stops = 0; let releases = 0; let finish!: () => void;
+  const db = new Store(':memory:');
+  const runtime: Runtime = { async open() { return 's'; }, async cancel() {}, async release() { releases++; return { leftover: 0, resident: true }; },
+    async stop() { stops++; finish?.(); }, async prompt() { await new Promise<void>(resolve => { finish = resolve; }); return 'end_turn'; } };
+  const b = new Bridge(db, runtime, { async send() {} }, { ...options, cancelGrace: 10 }, pino({ enabled: false }));
+  try {
+    const running = b.handle(m);
+    while (!finish) await nextTurn(); // 等到 prompt 真正开始
+    await b.cancel(); await running;
+    assert.equal(stops, 1); assert.equal(releases, 0);
+  } finally { await b.stop(); db.close(); }
 });
