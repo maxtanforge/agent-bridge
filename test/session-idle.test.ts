@@ -22,10 +22,10 @@ test('session binding survives idle time and restart without deleting task resul
   const path = join(mkdtempSync(join(tmpdir(), 'bridge-idle-')), 'test.db');
   let db = new Store(path);
   try {
-    db.saveSession('key', 'old'); db.accept('task', 'key', 'message'); db.complete('task', 'completed', 'answer');
+    db.saveSession('key', 'old', 'v'); db.accept('task', 'key', 'message'); db.complete('task', 'completed', 'answer');
     db.close(); t.mock.timers.tick(idle - 1); db = new Store(path);
-    assert.equal(db.session('key'), 'old');
-    t.mock.timers.tick(1); assert.equal(db.session('key'), 'old');
+    assert.equal(db.session('key')!.acp, 'old');
+    t.mock.timers.tick(1); assert.equal(db.session('key')!.acp, 'old');
     assert.equal(db.latestResult('key')!.text, 'answer');
   } finally { db.close(); t.mock.timers.reset(); }
 });
@@ -38,7 +38,7 @@ test('legacy sessions without freshness timestamps are safely retired', () => {
   const db = new Store(path);
   try {
     assert.equal(db.session('key'), undefined);
-    db.saveSession('key', 'fresh'); assert.equal(db.session('key'), 'fresh');
+    db.saveSession('key', 'fresh', 'v'); assert.equal(db.session('key')!.acp, 'fresh');
   } finally { db.close(); }
 });
 
@@ -47,7 +47,7 @@ function fixture() {
   const runtime: Runtime = { async open(old) { opened.push(old); return old ?? `s-${opened.length}`; },
     async prompt() { return 'end_turn'; }, async cancel() {}, async stop() { stops++; } };
   const bridge = new Bridge(db, runtime, { async send() {} },
-    { users: ['u'], admins: [], workspace: 'w', taskTimeout: idle * 2, cancelGrace: 10 });
+    { adapterVersion: 'v', users: ['u'], admins: [], workspace: 'w', taskTimeout: idle * 2, cancelGrace: 10 });
   return { db, runtime, bridge, opened, stops: () => stops };
 }
 
@@ -60,7 +60,7 @@ test('task resources close immediately and idle fallback preserves the next task
     t.mock.timers.tick(idle - 1); await nextTurn(); assert.equal(f.stops(), 1);
     await f.bridge.handle({ ...message, id: 'status', text: '/status' });
     t.mock.timers.tick(1); await nextTurn(); assert.equal(f.stops(), 2);
-    assert.equal(f.db.session(f.bridge.key(message)), 's-1');
+    assert.equal(f.db.session(f.bridge.key(message))!.acp, 's-1');
     await f.bridge.handle({ ...message, id: '2' });
     assert.deepEqual(f.opened, [undefined, 's-1']);
   } finally { await f.bridge.stop(); f.db.close(); t.mock.timers.reset(); }

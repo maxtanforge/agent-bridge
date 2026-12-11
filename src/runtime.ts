@@ -13,6 +13,14 @@ import { version } from './version.ts';
 import { ClaudeBackground } from './claude-background.ts';
 import { StopReason } from './task.ts';
 
+/** adapter 包版本；任何读取失败返回 'unknown'（行为等同版本不匹配，强制一次新会话）。 */
+export function adapterPackageVersion(): string {
+  try {
+    const manifest = createRequire(import.meta.url).resolve('@agentclientprotocol/claude-agent-acp/package.json');
+    return (JSON.parse(readFileSync(manifest, 'utf8')) as { version?: string }).version ?? 'unknown';
+  } catch { return 'unknown'; }
+}
+
 const SdkMessage = z.object({ sessionId: z.string(), message: z.unknown() });
 const SessionFailureMeta = z.object({
   jetbrains: z.object({

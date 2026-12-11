@@ -41,6 +41,8 @@ type Options = {
   backgroundNoticeMs?: number;
   /** 空闲 Adapter 资源的回收期限，默认四小时；保留会话绑定。 */
   sessionIdleMs?: number;
+  /** 当前 adapter 包版本；会话绑定按它比对，不一致强制新会话。 */
+  adapterVersion: string;
   /** 通知入口停止服务，由部署环境重启实例。 */
   onFatal?: () => void;
 };
@@ -88,7 +90,7 @@ export class Bridge {
   constructor(db: Store, runtime: Runtime, channel: Channel, options: Options, log: DiagnosticLogger = pino({ enabled: false })) {
     this.db = db; this.runtime = runtime; this.options = options;
     this.channel = channel; this.log = log;
-    this.features = new AgentFeatures(db, runtime, { workspace: options.workspace, key: m => this.key(m), send: (m, text) => this.send(m, text),
+    this.features = new AgentFeatures(db, runtime, { workspace: options.workspace, adapterVersion: options.adapterVersion, key: m => this.key(m), send: (m, text) => this.send(m, text),
       steer: m => this.supplement(m),
       question: (m, text, id) => this.question(m, text, id),
       admin: m => this.options.admins.includes(m.user),
@@ -487,7 +489,7 @@ export class Bridge {
       const attachments = m.attachment ? await bounded(this.channel.prepare!(m,
         AbortSignal.any([a.opening.signal, AbortSignal.timeout(30000)])), 30000) : undefined;
       a.opening.signal.throwIfAborted();
-      const old = this.db.session(this.key(m));
+      const old = this.db.session(this.key(m))?.acp;
       featureRun = this.features.begin(m, text => {
         activity = text; feedback?.update(snapshot(), activity);
       });
@@ -572,7 +574,7 @@ export class Bridge {
       });
       if (a.cancelled) throw new Error('cancelled');
       if (old && old !== a.session) throw new SessionRestoreError(old);
-      this.db.saveSession(this.key(m), a.session);
+      this.db.saveSession(this.key(m), a.session, this.options.adapterVersion);
       if (a.cancelled) throw new Error('cancelled');
       featureRun.attach(a.session);
       promptStarted = true;

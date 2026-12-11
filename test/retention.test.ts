@@ -20,7 +20,7 @@ test('startup retention removes expired dedup, task, result and history rows and
     db.accept('sent-task', 'session', 'sent-message');
     db.complete('sent-task', TaskState.Completed, 'sent result');
     db.delivered('sent-task', true);
-    db.saveSession('session', 'acp-recent');
+    db.saveSession('session', 'acp-recent', 'v');
     db.db.prepare('INSERT INTO messages VALUES (?,?)').run('old-message', expired);
     db.db.prepare('INSERT INTO tasks (id,session,message,status,at) VALUES (?,?,?,?,?)').run('old-task', 'old-session', 'old-message', TaskState.Completed, expired);
     db.db.prepare('INSERT INTO results(task,text,delivery) VALUES (?,?,?)').run('old-task', 'old result', 'pending');
@@ -115,11 +115,13 @@ test('a legacy mapping without a timestamp remains available for explicit resume
 
     const db = new Store(path);
     try {
+      // 无时间戳的绑定不可自动恢复（保持原语义）；迁移补出的 history 行 acp_version 为 NULL，
+      // 按版本隔离规则视为升级前会话，显式 /resume 也拒绝（可 /new）。
       assert.equal(db.session('owner'), undefined);
       assert.deepEqual(db.sessionHistory('owner').map(entry => entry.acp), ['legacy']);
-      assert.equal(db.resumeSession('other', 'legacy'), false);
-      assert.equal(db.resumeSession('owner', 'legacy'), true);
-      assert.equal(db.session('owner'), 'legacy');
+      assert.equal(db.resumeSession('other', 'legacy', 'v'), undefined);
+      assert.equal(db.resumeSession('owner', 'legacy', 'v'), 'stale');
+      assert.equal(db.session('owner'), undefined);
     } finally { db.close(); }
   } finally { rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }); }
 });
@@ -143,7 +145,7 @@ test('startup repairs pruned legacy history once and lets it expire normally', t
       assert.deepEqual(db.sessionHistory('owner').map(entry => entry.at), [now]);
       assert.deepEqual(db.sessionHistory('titled-owner').map(entry => entry.title), ['A legacy title']);
       assert.deepEqual(db.sessionHistory('known-owner'), []);
-      assert.equal(db.session('known-owner'), 'already-pruned');
+      assert.equal(db.session('known-owner')!.acp, 'already-pruned');
     } finally { db.close(); }
 
     t.mock.timers.tick(day);
@@ -156,7 +158,7 @@ test('startup repairs pruned legacy history once and lets it expire normally', t
     db = new Store(path, 2 * day);
     try {
       assert.deepEqual(db.sessionHistory('owner'), []);
-      assert.equal(db.resumeSession('owner', 'missing'), false);
+      assert.equal(db.resumeSession('owner', 'missing', 'v'), undefined);
       assert.deepEqual(db.sessionHistory('known-owner'), []);
     } finally { db.close(); }
   } finally { rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }); }
@@ -167,9 +169,9 @@ test('startup retention removes expired session bindings but keeps recent ones',
   const path = join(dir, 'bridge.db');
   try {
     let db = new Store(path);
-    db.saveSession('recent-owner', 'acp-recent');
-    db.db.prepare('INSERT INTO sessions VALUES (?,?,?)').run('stale-owner', 'acp-stale', Date.now() - 31 * day);
-    db.db.prepare('INSERT INTO sessions VALUES (?,?,?)').run('legacy-owner', 'acp-legacy', null);
+    db.saveSession('recent-owner', 'acp-recent', 'v');
+    db.db.prepare('INSERT INTO sessions (id,acp,last_used_at) VALUES (?,?,?)').run('stale-owner', 'acp-stale', Date.now() - 31 * day);
+    db.db.prepare('INSERT INTO sessions (id,acp,last_used_at) VALUES (?,?,?)').run('legacy-owner', 'acp-legacy', null);
     db.close();
 
     db = new Store(path, 30 * day);
@@ -177,7 +179,7 @@ test('startup retention removes expired session bindings but keeps recent ones',
       assert.equal(db.session('stale-owner'), undefined, 'a binding older than retention cannot point at a live transcript');
       assert.equal(db.db.prepare('SELECT COUNT(*) AS n FROM sessions WHERE id=?').get('stale-owner')!.n, 0);
       assert.equal(db.session('legacy-owner'), undefined, 'timestamp-less bindings stay non-resumable');
-      assert.equal(db.session('recent-owner'), 'acp-recent');
+      assert.equal(db.session('recent-owner')!.acp, 'acp-recent');
     } finally { db.close(); }
   } finally { rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }); }
 });
@@ -202,7 +204,7 @@ test('a running instance sweeps expired rows without waiting for a restart', () 
   try {
     db.accept('recent-task', 'session', 'recent-message');
     db.complete('recent-task', TaskState.Completed, 'recent result');
-    db.saveSession('session', 'acp-recent');
+    db.saveSession('session', 'acp-recent', 'v');
     const expired = Date.now() - 31 * day;
     db.db.prepare('INSERT INTO messages VALUES (?,?)').run('old-message', expired);
     db.db.prepare('INSERT INTO tasks (id,session,message,status,at) VALUES (?,?,?,?,?)').run('old-task', 'old-session', 'old-message', TaskState.Completed, expired);
@@ -247,14 +249,14 @@ test('task usage is recorded, owner-scoped, aggregated and swept with tasks', ()
 test('a full session id resumes even when it scrolled out of the /sessions window', () => {
   const db = new Store(':memory:');
   try {
-    for (let i = 0; i < 25; i++) db.saveSession('owner', `session-${String(i).padStart(2, '0')}-aaaa-4bbb-8ccc-000000000000`);
+    for (let i = 0; i < 25; i++) db.saveSession('owner', `session-${String(i).padStart(2, '0')}-aaaa-4bbb-8ccc-000000000000`, 'v');
     const oldest = 'session-00-aaaa-4bbb-8ccc-000000000000';
     assert.equal(db.resolveSession('owner', oldest), oldest, 'exact ids resolve beyond the newest 20');
     // 序号与前缀仍只在最近 20 条内解析。
     assert.equal(db.resolveSession('owner', '21'), undefined);
     assert.equal(db.resolveSession('owner', 'session-01'), undefined);
-    assert.equal(db.resumeSession('owner', oldest), true);
-    assert.equal(db.session('owner'), oldest);
+    assert.equal(db.resumeSession('owner', oldest, 'v'), 'ok');
+    assert.equal(db.session('owner')!.acp, oldest);
   } finally { db.close(); }
 });
 

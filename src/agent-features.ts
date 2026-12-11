@@ -5,7 +5,7 @@ import { nativeCommand, NativeHelp } from './commands.ts';
 import type { Store } from './store.ts';
 import type { Inbound, Runtime, RuntimeHooks } from './types.ts';
 
-type Ports = { workspace: string; key(m: Inbound): string; busy(key: string): boolean; admin(m: Inbound): boolean; send(m: Inbound, text: string): Promise<boolean>; question(m: Inbound, text: string, id: string): Promise<boolean | string>; steer(m: Inbound): Promise<void> };
+type Ports = { workspace: string; adapterVersion: string; key(m: Inbound): string; busy(key: string): boolean; admin(m: Inbound): boolean; send(m: Inbound, text: string): Promise<boolean>; question(m: Inbound, text: string, id: string): Promise<boolean | string>; steer(m: Inbound): Promise<void> };
 type Run = { key: string; state: AgentState; session?: string; executing: boolean; abort: AbortController };
 export class AgentFeatures {
   private states = new Map<string, AgentState>();
@@ -134,7 +134,7 @@ export class AgentFeatures {
       }
       case 'resume':
         if (this.ports.busy(key)) { await reply('当前会话有执行中或排队任务，请完成或取消后切换。'); break; }
-        if (this.db.resumeSession(key, argument)) { this.clear(key); await reply('已选择历史会话，下次任务恢复；恢复失败会保留上下文绑定并停止执行，可重试或用 /new 新开会话。'); }
+        if (this.db.resumeSession(key, argument, this.ports.adapterVersion) === 'ok') { this.clear(key); await reply('已选择历史会话，下次任务恢复；恢复失败会保留上下文绑定并停止执行，可重试或用 /new 新开会话。'); }
         else await reply('会话不存在、编号越界或前缀不唯一；/sessions 查看当前列表。');
         break;
       case 'mode': case 'model': case 'effort': {

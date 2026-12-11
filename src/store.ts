@@ -38,13 +38,19 @@ export class Store {
     this.db = new DatabaseSync(path);
     this.db.exec(`PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000;
       CREATE TABLE IF NOT EXISTS messages (id TEXT PRIMARY KEY, at INTEGER NOT NULL);
-      CREATE TABLE IF NOT EXISTS sessions (id TEXT PRIMARY KEY, acp TEXT NOT NULL, last_used_at INTEGER);
+      CREATE TABLE IF NOT EXISTS sessions (id TEXT PRIMARY KEY, acp TEXT NOT NULL, last_used_at INTEGER, acp_version TEXT);
       CREATE TABLE IF NOT EXISTS tasks (id TEXT PRIMARY KEY, session TEXT, message TEXT, status TEXT, at INTEGER);
       CREATE TABLE IF NOT EXISTS results (task TEXT PRIMARY KEY, text TEXT NOT NULL, delivery TEXT NOT NULL, attempts INTEGER NOT NULL DEFAULT 0);
-      CREATE TABLE IF NOT EXISTS session_history (owner TEXT NOT NULL, acp TEXT NOT NULL, at INTEGER NOT NULL, title TEXT, PRIMARY KEY(owner,acp));
+      CREATE TABLE IF NOT EXISTS session_history (owner TEXT NOT NULL, acp TEXT NOT NULL, at INTEGER NOT NULL, title TEXT, acp_version TEXT, PRIMARY KEY(owner,acp));
       CREATE TABLE IF NOT EXISTS session_preferences (owner TEXT PRIMARY KEY, value TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS task_usage (task TEXT PRIMARY KEY, input_tokens INTEGER NOT NULL DEFAULT 0, cached_input INTEGER NOT NULL DEFAULT 0,
         cached_write INTEGER NOT NULL DEFAULT 0, output_tokens INTEGER NOT NULL DEFAULT 0, context_used INTEGER, context_size INTEGER, cost_usd REAL, at INTEGER NOT NULL);`);
+    // 版本隔离迁移：旧库缺 acp_version 列时补齐；存量行保持 NULL，读取方按不匹配处理（升级后强制一次新会话）。
+    // 不用 PRAGMA table_info——它留下的未终结语句句柄在 Windows 上会锁住库文件；重复列的报错即是"已迁移"。
+    for (const table of ['sessions', 'session_history']) {
+      try { this.db.exec(`ALTER TABLE ${table} ADD COLUMN acp_version TEXT`); }
+      catch (error) { if (!/duplicate column name/i.test(String(error))) throw error; }
+    }
     this.db.exec('BEGIN IMMEDIATE');
     try {
       const now = Date.now();
@@ -238,19 +244,19 @@ export class Store {
     return [...byUser.values()].sort((a, b) => b.costUsd - a.costUsd || b.inputTokens - a.inputTokens);
   }
   /** 闲置回收运行资源，不删除上下文绑定；绑定仅随启动保留期清理，旧版无时间戳映射仍需显式恢复。 */
-  session(id: string): string | undefined {
-    const row = this.db.prepare('SELECT acp,last_used_at FROM sessions WHERE id=?').get(id) as { acp: string; last_used_at: number | null } | undefined;
+  session(id: string): { acp: string; acpVersion: string | null } | undefined {
+    const row = this.db.prepare('SELECT acp,acp_version,last_used_at FROM sessions WHERE id=?').get(id) as { acp: string; acp_version: string | null; last_used_at: number | null } | undefined;
     if (!row) return;
     if (row.last_used_at === null) { this.forget(id); return; }
-    return row.acp;
+    return { acp: row.acp, acpVersion: row.acp_version };
   }
-  /** 保存或更新会话映射。 */
-  saveSession(id: string, acp: string) {
+  /** 保存或更新会话映射，记录创建时的 adapter 版本。 */
+  saveSession(id: string, acp: string, version: string) {
     this.db.exec('BEGIN IMMEDIATE');
     try {
       const now = Date.now();
-      this.db.prepare('INSERT OR REPLACE INTO sessions(id,acp,last_used_at) VALUES (?,?,?)').run(id, acp, now);
-      this.db.prepare('INSERT INTO session_history(owner,acp,at) VALUES (?,?,?) ON CONFLICT(owner,acp) DO UPDATE SET at=excluded.at').run(id, acp, now);
+      this.db.prepare('INSERT OR REPLACE INTO sessions(id,acp,last_used_at,acp_version) VALUES (?,?,?,?)').run(id, acp, now, version);
+      this.db.prepare('INSERT INTO session_history(owner,acp,at,acp_version) VALUES (?,?,?,?) ON CONFLICT(owner,acp) DO UPDATE SET at=excluded.at, acp_version=excluded.acp_version').run(id, acp, now, version);
       this.db.exec('COMMIT');
     } catch (error) { this.db.exec('ROLLBACK'); throw error; }
   }
@@ -283,10 +289,14 @@ export class Store {
     const matches = history.filter(row => row.acp.toLowerCase().startsWith(lower));
     return matches.length === 1 ? matches[0].acp : undefined;
   }
-  resumeSession(owner: string, reference: string): boolean {
+  /** 显式 /resume：解析成功且历史行的 adapter 版本与当前一致才建绑定；
+   *  跨版本返回 'stale'（绑定不变），解析失败返回 undefined。 */
+  resumeSession(owner: string, reference: string, version: string): 'ok' | 'stale' | undefined {
     const acp = this.resolveSession(owner, reference);
-    if (!acp) return false;
-    this.saveSession(owner, acp); return true;
+    if (!acp) return undefined;
+    const row = this.db.prepare('SELECT acp_version FROM session_history WHERE owner=? AND acp=?').get(owner, acp) as { acp_version: string | null } | undefined;
+    if (!row || (row.acp_version ?? null) !== version) return 'stale';
+    this.saveSession(owner, acp, version); return 'ok';
   }
   preferences(owner: string): Preferences {
     const row = this.db.prepare('SELECT value FROM session_preferences WHERE owner=?').get(owner);

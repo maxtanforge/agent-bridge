@@ -63,7 +63,7 @@ test('plan mode: approving the plan in chat executes it and switches the prefere
   const db = new Store(':memory:');
   const { runtime, recorded } = planRuntime();
   const { texts, questions, channel } = recordingChannel();
-  const bridge = new Bridge(db, runtime, channel, { users: ['u'], admins: [], workspace: 'w', replyMode: 'stream', taskTimeout: 60000, cancelGrace: 10 });
+  const bridge = new Bridge(db, runtime, channel, { adapterVersion: 'v', users: ['u'], admins: [], workspace: 'w', replyMode: 'stream', taskTimeout: 60000, cancelGrace: 10 });
   db.setPreference(bridge.key({ ...user }), 'mode', 'plan');
   const run = bridge.handle({ ...user, id: 'm1', text: '请制定方案' });
   await until(() => questions.length === 1);
@@ -83,7 +83,7 @@ test('plan mode: approving with the labelled choice works without numbers', asyn
   const db = new Store(':memory:');
   const { runtime, recorded } = planRuntime();
   const { questions, channel } = recordingChannel();
-  const bridge = new Bridge(db, runtime, channel, { users: ['u'], admins: [], workspace: 'w', replyMode: 'stream', taskTimeout: 60000, cancelGrace: 10 });
+  const bridge = new Bridge(db, runtime, channel, { adapterVersion: 'v', users: ['u'], admins: [], workspace: 'w', replyMode: 'stream', taskTimeout: 60000, cancelGrace: 10 });
   db.setPreference(bridge.key({ ...user }), 'mode', 'plan');
   const run = bridge.handle({ ...user, id: 'm1', text: '请制定方案' });
   await until(() => questions.length === 1);
@@ -97,7 +97,7 @@ test('plan mode: skipping the approval stops the task instead of looping', async
   const db = new Store(':memory:');
   const { runtime, recorded } = planRuntime();
   const { texts, questions, channel } = recordingChannel();
-  const bridge = new Bridge(db, runtime, channel, { users: ['u'], admins: [], workspace: 'w', replyMode: 'stream', taskTimeout: 60000, cancelGrace: 10 });
+  const bridge = new Bridge(db, runtime, channel, { adapterVersion: 'v', users: ['u'], admins: [], workspace: 'w', replyMode: 'stream', taskTimeout: 60000, cancelGrace: 10 });
   db.setPreference(bridge.key({ ...user }), 'mode', 'plan');
   const run = bridge.handle({ ...user, id: 'm1', text: '请制定方案' });
   await until(() => questions.length === 1);
@@ -126,7 +126,7 @@ test('a non-plan permission request is denied and the result names the tool', as
     async cancel() {}, async stop() {},
   };
   const { texts, channel } = recordingChannel();
-  const bridge = new Bridge(db, runtime, channel, { users: ['u'], admins: [], workspace: 'w', replyMode: 'stream', taskTimeout: 60000, cancelGrace: 10 });
+  const bridge = new Bridge(db, runtime, channel, { adapterVersion: 'v', users: ['u'], admins: [], workspace: 'w', replyMode: 'stream', taskTimeout: 60000, cancelGrace: 10 });
   await bridge.handle({ ...user, id: 'm1', text: 'go' });
   assert.ok(texts.some(t => t.startsWith('[cancelled]') && t.includes('Bash') && t.includes('需要人工确认')), JSON.stringify(texts));
   db.close();

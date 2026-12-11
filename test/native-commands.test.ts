@@ -16,7 +16,7 @@ function fixture(admins: string[] = []) {
     return 'native';
   }, async prompt() { prompts++; await new Promise<void>(r => { finish = r; }); return 'end_turn'; },
   async steer(_session, text) { steered.push(text); return 'injected'; }, async cancel() { finish?.(); }, async stop() { finish?.(); } };
-  const bridge = new Bridge(db, runtime, { async send(_m, text) { sent.push(text); } }, { users: ['u', 'v', ...admins], admins, workspace: 'w', taskTimeout: 10000, cancelGrace: 10, queueLimit: 1 });
+  const bridge = new Bridge(db, runtime, { async send(_m, text) { sent.push(text); } }, { users: ['u', 'v', ...admins], admins, workspace: 'w', taskTimeout: 10000, cancelGrace: 10, queueLimit: 1, adapterVersion: 'v' });
   let counter = 0;
   return { db, bridge, sent, runtime, steered, hooks: () => hooks, prompts: () => prompts,
     command: (text: string, user = 'u') => bridge.handle({ ...message, id: `cmd-${++counter}`, text, user }),
@@ -380,9 +380,9 @@ test('group replies to the latest draft and questions reminder stay associated w
 test('history and preferences persist but cannot select another owner session', () => {
   const db = new Store(':memory:');
   try {
-    db.saveSession('owner', 'mine'); db.saveSession('other', 'secret'); db.forget('owner');
-    assert.equal(db.resumeSession('owner', 'secret'), false);
-    assert.equal(db.resumeSession('owner', 'mine'), true); assert.equal(db.session('owner'), 'mine');
+    db.saveSession('owner', 'mine', 'v'); db.saveSession('other', 'secret', 'v'); db.forget('owner');
+    assert.equal(db.resumeSession('owner', 'secret', 'v'), undefined);
+    assert.equal(db.resumeSession('owner', 'mine', 'v'), 'ok'); assert.equal(db.session('owner')!.acp, 'mine');
     assert.deepEqual(db.sessionHistory('owner').map(s => s.acp), ['mine']);
     db.setPreference('owner', 'mode', 'plan'); assert.equal(db.preferences('owner').mode, 'plan');
   } finally { db.close(); }
@@ -391,10 +391,10 @@ test('history and preferences persist but cannot select another owner session', 
 test('restore failures preserve the binding and unexecuted input for explicit recovery', async () => {
   const f = fixture();
   try {
-    f.db.saveSession(f.bridge.key(message), 'saved-session');
+    f.db.saveSession(f.bridge.key(message), 'saved-session', 'v');
     f.runtime.open = async old => { throw new SessionRestoreError(old!); };
     await f.bridge.handle({ ...message, text: '按刚才的方案继续' });
-    assert.equal(f.prompts(), 0); assert.equal(f.db.session(f.bridge.key(message)), 'saved-session');
+    assert.equal(f.prompts(), 0); assert.equal(f.db.session(f.bridge.key(message))!.acp, 'saved-session');
     assert.match(f.sent.at(-1)!, /恢复失败/); assert.match(f.sent.at(-1)!, /按刚才的方案继续/);
     assert.match(f.db.latestResult(f.bridge.key(message))!.text, /\/new/);
   } finally { await f.close(); }
@@ -465,8 +465,8 @@ test('an unsupported saved preference fails with the offending value and the fix
 test('/sessions numbers entries and /resume accepts sequence numbers and unique prefixes', async () => {
   const f = fixture();
   const key = f.bridge.key(message);
-  f.db.saveSession(key, '11111111-aaaa-4bbb-8ccc-111111111111');
-  f.db.saveSession(key, '22222222-aaaa-4bbb-8ccc-222222222222');
+  f.db.saveSession(key, '11111111-aaaa-4bbb-8ccc-111111111111', 'v');
+  f.db.saveSession(key, '22222222-aaaa-4bbb-8ccc-222222222222', 'v');
   await f.command('/sessions');
   const listing = f.sent.at(-1)!;
   assert.match(listing, /1\.\s+22222222-aaaa-4bbb-8ccc-222222222222/);
@@ -474,11 +474,11 @@ test('/sessions numbers entries and /resume accepts sequence numbers and unique 
   assert.doesNotMatch(listing, /\/resume <会话编号>/);
   await f.command('/resume 1');
   assert.match(f.sent.at(-1)!, /已选择历史会话/);
-  assert.equal(f.db.session(key), '22222222-aaaa-4bbb-8ccc-222222222222');
+  assert.equal(f.db.session(key)!.acp, '22222222-aaaa-4bbb-8ccc-222222222222');
   await f.command('/resume 11111111');
   assert.match(f.sent.at(-1)!, /已选择历史会话/);
-  assert.equal(f.db.session(key), '11111111-aaaa-4bbb-8ccc-111111111111');
-  f.db.saveSession(key, '11112222-aaaa-4bbb-8ccc-333333333333');
+  assert.equal(f.db.session(key)!.acp, '11111111-aaaa-4bbb-8ccc-111111111111');
+  f.db.saveSession(key, '11112222-aaaa-4bbb-8ccc-333333333333', 'v');
   await f.command('/resume 1111');
   assert.match(f.sent.at(-1)!, /多个会话|不唯一|前缀/);
   await f.command('/resume 99999999');

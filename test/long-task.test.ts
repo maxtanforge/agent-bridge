@@ -37,7 +37,7 @@ test('shows the foreground reply while background work still holds the queue', a
   const bridge = new Bridge(db, runtime, {
     async send(_m, text) { sent.push(text); },
     async task(_m, reply) { replies.push(reply); },
-  }, { users: ['u'], admins: [], workspace: 'w', taskTimeout: 10000, cancelGrace: 10 });
+  }, { adapterVersion: 'v', users: ['u'], admins: [], workspace: 'w', taskTimeout: 10000, cancelGrace: 10 });
   const run = bridge.handle(message);
   try {
     await nextTurn();
@@ -75,7 +75,7 @@ function fixture() {
   };
   const bridge = new Bridge(db, runtime, {
     async send(_m, text) { sent.push(text); },
-  }, { users: ['u', 'v', 'admin'], admins: ['admin'], workspace: 'w', replyMode: 'stream', taskTimeout: 7200000, cancelGrace: 10 });
+  }, { adapterVersion: 'v', users: ['u', 'v', 'admin'], admins: ['admin'], workspace: 'w', replyMode: 'stream', taskTimeout: 7200000, cancelGrace: 10 });
   return { db, bridge, sent, runtime, finish: (reason = 'end_turn') => finish(reason), update: (text: string) => update(text),
     prompts: () => prompts, stops: () => stops };
 }
@@ -187,7 +187,7 @@ test('status reports recent tool activity even without fresh text output', async
     async cancel() { finish?.(); }, async stop() {},
   };
   const bridge = new Bridge(db, runtime, { async send(_m, text) { sent.push(text); } },
-    { users: ['u'], admins: [], workspace: 'w', taskTimeout: 60000, cancelGrace: 10 });
+    { adapterVersion: 'v', users: ['u'], admins: [], workspace: 'w', taskTimeout: 60000, cancelGrace: 10 });
   const running = bridge.handle({ ...message, id: 'act', text: 'go' });
   await nextTurn();
   for (let i = 0; i < 50 && bridge.active?.lastActivityAt === undefined; i++) await nextTurn();

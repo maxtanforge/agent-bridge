@@ -11,7 +11,7 @@ const capture = () => {
     warn: () => {}, error: () => {} };
   return { entries, log };
 };
-const options = { users: ['u'], admins: [], workspace: 'w', taskTimeout: 10000, cancelGrace: 10 };
+const options = { adapterVersion: 'v', users: ['u'], admins: [], workspace: 'w', taskTimeout: 10000, cancelGrace: 10 };
 
 test('a completed task logs duration, stop reason and clean cleanup', async () => {
   const { entries, log } = capture();

@@ -10,7 +10,7 @@ test('failed terminal persistence stops accepting more workspace changes', async
   const db = new Store(':memory:'); let prompts = 0; let fatal = 0;
   const runtime: Runtime = { async open() { return 's'; }, async prompt() { prompts++; return 'end_turn'; }, async cancel() {}, async stop() {} };
   const b = new Bridge(db, runtime, { async send() {} },
-    { users: ['u'], admins: [], workspace: 'w', taskTimeout: 10000, cancelGrace: 10, onFatal: () => { fatal++; } });
+    { adapterVersion: 'v', users: ['u'], admins: [], workspace: 'w', taskTimeout: 10000, cancelGrace: 10, onFatal: () => { fatal++; } });
   db.complete = () => { throw new Error('disk full'); };
   try {
     await b.handle(m); await b.handle({ ...m, id: 'second' });
@@ -30,7 +30,7 @@ test('default stream projects ACP activity and questions, controls bypass queue,
   const b = new Bridge(db, runtime, {
     async send(_m, text) { messages.push(text); }, async task(_m, reply) { replies.push(reply); },
     async startTyping() { return 'reaction'; }, async stopTyping() { removed++; },
-  }, { users: ['u'], admins: [], workspace: 'w', taskTimeout: 60000, cancelGrace: 10 });
+  }, { adapterVersion: 'v', users: ['u'], admins: [], workspace: 'w', taskTimeout: 60000, cancelGrace: 10 });
   const run = b.handle(m);
   const tool = (id: string, status: string) => hooks.onEvent?.({ type: 'update', update: {
     sessionUpdate: 'tool_call_update', toolCallId: id, title: id, status } });
@@ -63,7 +63,7 @@ test('default silent stream emits a status at the threshold without releasing wo
   const runtime: Runtime = { async open() { return 's'; }, async prompt() { await new Promise<void>(r => { finish = r; }); return 'end_turn'; },
     async cancel() { finish(); }, async stop() { finish?.(); } };
   const b = new Bridge(db, runtime, { async send() {}, async task(_m, reply) { replies.push(reply); } },
-    { users: ['u'], admins: [], workspace: 'w', taskTimeout: 60000, cancelGrace: 10 });
+    { adapterVersion: 'v', users: ['u'], admins: [], workspace: 'w', taskTimeout: 60000, cancelGrace: 10 });
   const run = b.handle(m);
   try {
     await nextTurn(); t.mock.timers.tick(4999); await nextTurn(); assert.equal(replies.length, 0);

@@ -30,7 +30,7 @@ test('background tasks acknowledge before startup finishes, show no typing/strea
     async send(_m, text) { events.push(text); },
     async startTyping() { assert.fail('Background task must not show continuous typing'); },
     async task(_m, reply) { events.push(reply.state); assert.equal(reply.text, 'answer'); },
-  }, { users: ['u'], admins: [], workspace: 'w', taskTimeout: 10000, cancelGrace: 10, replyMode: 'background' });
+  }, { adapterVersion: 'v', users: ['u'], admins: [], workspace: 'w', taskTimeout: 10000, cancelGrace: 10, replyMode: 'background' });
   const run = b.handle(message);
   try {
     await nextTurn(); assert.match(events[0], /已接收/); assert.match(events[0], /后台/);
@@ -50,7 +50,7 @@ test('slow acknowledgement does not delay execution and final result follows bou
   const b = new Bridge(db, runtime, {
     async send() { acknowledgements++; await new Promise(() => {}); },
     async task() { finals++; },
-  }, { users: ['u'], admins: [], workspace: 'w', taskTimeout: 1000, cancelGrace: 10, deliveryTimeout: 30, replyMode: 'background' });
+  }, { adapterVersion: 'v', users: ['u'], admins: [], workspace: 'w', taskTimeout: 1000, cancelGrace: 10, deliveryTimeout: 30, replyMode: 'background' });
   const run = b.handle(message);
   try {
     await nextTurn(); assert.equal(prompts, 1); assert.equal(acknowledgements, 1);
@@ -69,7 +69,7 @@ for (const [duration, noticeDelay] of [[4999, undefined], [5000, undefined], [99
       async send(_m, text) { assert.match(text, /后台/); events.push('notice'); },
       async startTyping() { assert.fail('Auto mode must not show continuous typing'); },
       async task(_m, reply) { assert.equal(reply.state, 'completed'); events.push('result'); },
-    }, { users: ['u'], admins: [], workspace: 'w', replyMode: 'auto', taskTimeout: 60000, cancelGrace: 10, backgroundNoticeMs: noticeDelay });
+    }, { adapterVersion: 'v', users: ['u'], admins: [], workspace: 'w', replyMode: 'auto', taskTimeout: 60000, cancelGrace: 10, backgroundNoticeMs: noticeDelay });
     const run = b.handle(message);
     try {
       await nextTurn(); assert.deepEqual(events, []);

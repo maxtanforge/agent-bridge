@@ -3,7 +3,7 @@ import { pino } from 'pino';
 import { baseConfigSchema, configSchema } from './config.ts';
 import { workspacePath } from './workspace.ts';
 import { Store } from './store.ts';
-import { AcpRuntime } from './runtime.ts';
+import { AcpRuntime, adapterPackageVersion } from './runtime.ts';
 import { loadRuntimeConfig } from './runtime-config.ts';
 import { Feishu } from './feishu.ts';
 import { Bridge } from './bridge.ts';
@@ -115,6 +115,7 @@ async function main() {
     const channel = new Feishu(c.FEISHU_APP_ID, c.FEISHU_APP_SECRET, c.FEISHU_BOT_OPEN_ID, log);
     const bridge = new Bridge(db, runtime, channel, {
       users: c.ALLOWED_USERS, admins: c.ADMIN_USERS, workspace: cwd, taskTimeout: c.TASK_TIMEOUT_MS, cancelGrace: c.CANCEL_GRACE_MS,
+      adapterVersion: adapterPackageVersion(),
       replyMode: c.TASK_REPLY_MODE,
       backgroundNoticeMs: c.TASK_BACKGROUND_NOTICE_MS,
       sessionIdleMs: c.SESSION_IDLE_TIMEOUT_MS,

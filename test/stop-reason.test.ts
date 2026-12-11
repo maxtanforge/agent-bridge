@@ -27,7 +27,7 @@ for (const [reason, expected, explanation] of cases) {
       };
       const bridge = new Bridge(db, runtime, {
         async send(_m, text) { sent.push(text); }, async task(_m, reply) { replies.push(reply); },
-      }, { users: ['u'], admins: [], workspace: 'w', taskTimeout: 1000, cancelGrace: 10 });
+      }, { adapterVersion: 'v', users: ['u'], admins: [], workspace: 'w', taskTimeout: 1000, cancelGrace: 10 });
       try {
         await bridge.handle(message);
         const stored = db.latestResult(bridge.key(message))!;
@@ -57,7 +57,7 @@ test('limited task finishes process cleanup before the next queued task starts',
       return 'end_turn';
     }, async cancel() { finish?.(); }, async stop() { await cleanup; },
   };
-  const bridge = new Bridge(db, runtime, { async send() {} }, { users: ['u'], admins: [], workspace: 'w', taskTimeout: 10000, cancelGrace: 10 });
+  const bridge = new Bridge(db, runtime, { async send() {} }, { adapterVersion: 'v', users: ['u'], admins: [], workspace: 'w', taskTimeout: 10000, cancelGrace: 10 });
   try {
     const first = bridge.handle(message); await nextTurn();
     await bridge.handle({ ...message, id: 'second', text: '/queue next' });
@@ -72,7 +72,7 @@ test('explicit cancellation wins even when the runtime subsequently returns a li
   const db = new Store(':memory:'); let finish!: () => void;
   const runtime: Runtime = { async open() { return 's'; }, async prompt() { await new Promise<void>(resolve => { finish = resolve; }); return 'max_tokens'; },
     async cancel() { finish(); }, async stop() {} };
-  const bridge = new Bridge(db, runtime, { async send() {} }, { users: ['u'], admins: [], workspace: 'w', taskTimeout: 1000, cancelGrace: 10 });
+  const bridge = new Bridge(db, runtime, { async send() {} }, { adapterVersion: 'v', users: ['u'], admins: [], workspace: 'w', taskTimeout: 1000, cancelGrace: 10 });
   try {
     const run = bridge.handle(message); await nextTurn();
     await bridge.handle({ ...message, id: 'cancel', text: '/cancel' }); await run;

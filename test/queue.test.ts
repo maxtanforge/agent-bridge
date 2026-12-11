@@ -26,7 +26,7 @@ function fixture(queueLimit = 20) {
     async cancel() { finish('cancelled'); }, async stop() { finish('cancelled'); },
   };
   const bridge = new Bridge(db, runtime, { async send(m, text) { sent.push({ message: m, text }); } },
-    { users: ['u', 'v', 'admin'], admins: ['admin'], workspace: 'w', taskTimeout: 10000, cancelGrace: 10, queueLimit });
+    { adapterVersion: 'v', users: ['u', 'v', 'admin'], admins: ['admin'], workspace: 'w', taskTimeout: 10000, cancelGrace: 10, queueLimit });
   const queued = () => db.db.prepare("SELECT id FROM tasks WHERE status='queued' ORDER BY rowid").all() as { id: string }[];
   return { db, bridge, runtime, sent, prompts, sessions, queued, maxConcurrent: () => maxConcurrent,
     finish: () => finish('end_turn'), fail: () => reject(new Error('fixture failure')),
