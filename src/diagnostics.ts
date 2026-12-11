@@ -12,7 +12,7 @@ export const LOG_STAGES = [
   'plan-preference', 'plan-cancel', 'task-progress', 'execute', 'forget-session', 'cleanup',
   'record-usage', 'save-result', 'touch-session', 'acp-cancel', 'shutdown-cancel',
   // feishu.ts / feishu-replies.ts
-  'feishu-connection', 'feishu-watchdog',
+  'feishu-connection', 'feishu-watchdog', 'feishu-reconnect', 'message-handling',
   'stream-create', 'stream-reply', 'stream-update', 'stream-activity', 'stream-activity-clear', 'stream-close',
   // main.ts / bootstrap.ts / diagnostics.ts
   'startup', 'shutdown', 'preheat', 'retention-sweep', 'runtime-cleanup',

@@ -8,7 +8,7 @@ import { z } from 'zod';
 import type { Logger } from 'pino';
 import type { Channel, Inbound, TaskReply, PromptAttachment } from './types.ts';
 import { ActivityElementId, ContentElementId, FeishuReplies, richPost, streamCard } from './feishu-replies.ts';
-import { errorFacts } from './diagnostics.ts';
+import { errorExcerpt, errorFacts } from './diagnostics.ts';
 import { feishuAppIdSchema } from './config.ts';
 
 const eventSchema = z.object({
@@ -126,39 +126,42 @@ export class Feishu implements Channel {
         this.disconnectedSince = undefined;
         this.pendingStart?.resolve(); this.pendingStart = undefined;
       },
-      onError: () => this.connectionFailed(),
+      onError: error => this.connectionFailed(error),
       onReconnecting: () => {
         if (this.closed) return;
         this.disconnectedSince ??= Date.now();
-        this.log.warn('Feishu reconnecting');
+        this.log.warn({ stage: 'feishu-reconnect' }, 'Feishu reconnecting');
       },
       onReconnected: () => {
         if (this.closed) return;
+        const disconnectedMs = this.disconnectedSince === undefined ? undefined : Date.now() - this.disconnectedSince;
         this.disconnectedSince = undefined;
-        this.log.info('Feishu reconnected');
+        this.log.info({ stage: 'feishu-reconnect', disconnectedMs }, 'Feishu reconnected');
       },
     });
   }
-  private connectionFailed() {
+  private connectionFailed(error?: unknown) {
     if (this.closed) return;
     const pending = this.pendingStart; this.pendingStart = undefined;
     const fatal = this.onFatal;
     this.stop();
-    // SDK errors may contain response bodies or credentials; report only the stage.
-    this.log.error({ stage: 'feishu-connection' }, 'Feishu connection failed');
+    // SDK errors may contain response bodies or credentials; the excerpt below is redacted and bounded.
+    this.log.error({ ...errorFacts(error), errorMessage: errorExcerpt(error), stage: 'feishu-connection' }, 'Feishu connection failed');
     if (pending) pending.reject(new Error('Feishu connection failed'));
     else fatal?.();
+  }
+  /** 单条消息事件 → 归一化 → handle；失败只记日志（带错误 facts），不让长连接退出。 */
+  private dispatchMessage(handle: (m: Inbound) => Promise<void>, data: unknown): Record<string, never> {
+    const m = normalizeInbound(data, this.appId, this.bot);
+    if (m) void handle(m).catch(error => this.log.error({ messageId: m.id, ...errorFacts(error), errorMessage: errorExcerpt(error), stage: 'message-handling' }, 'message handling failed'));
+    return {};
   }
   async start(handle: (m: Inbound) => Promise<void>,
     options: { onFatal?: () => void; timeoutMs?: number; disconnectLimitMs?: number } = {}) {
     if (!this.closed) throw new Error('Feishu already started');
     if (!feishuAppIdSchema.safeParse(this.appId).success) throw new Error('Invalid Feishu app ID');
     const dispatcher = new lark.EventDispatcher({}).register({
-      'im.message.receive_v1': data => {
-        const m = normalizeInbound(data, this.appId, this.bot);
-        if (m) void handle(m).catch(() => this.log.error({ messageId: m.id }, 'message handling failed'));
-        return {};
-      },
+      'im.message.receive_v1': data => this.dispatchMessage(handle, data),
     });
     this.closed = false; this.onFatal = options.onFatal;
     this.disconnectLimitMs = options.disconnectLimitMs ?? 600000;

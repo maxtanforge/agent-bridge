@@ -91,3 +91,61 @@ test('reconnected clears the reconnecting timer for the watchdog', async () => {
     assert.equal(failures, 0, 'a completed reconnect resets the window');
   } finally { f.stop(); }
 });
+
+const capture = () => {
+  const entries: Record<string, unknown>[] = [];
+  const log = { info: (f: Record<string, unknown>) => entries.push(f), warn: (f: Record<string, unknown>) => entries.push(f), error: (f: Record<string, unknown>) => entries.push(f) };
+  return { entries, log };
+};
+const rawMessage = { sender: { sender_type: 'user', sender_id: { open_id: 'u1' } },
+  message: { message_id: 'm1', chat_id: 'c1', chat_type: 'p2p', message_type: 'text', content: JSON.stringify({ text: 'hi' }) } };
+
+test('connection failure carries stage, classification and a redacted excerpt', async () => {
+  const { entries, log } = capture();
+  const f = new Feishu('cli_0123456789abcdef', 'fixture-secret', 'bot', log as never);
+  f.ws.start = async () => {};
+  try {
+    const started = f.start(async () => {}, { timeoutMs: 200 });
+    await new Promise(resolve => setImmediate(resolve));
+    hooks(f).onReady();
+    await started; // Feishu 初始 closed=true 会吞掉事件回调，必须先就绪
+    hooks(f).onError(new Error(`handshake refused https://open.feishu.cn?token=${'t'.repeat(40)}`));
+    assert.equal(entries.length, 1);
+    assert.equal(entries[0].stage, 'feishu-connection');
+    assert.match(String(entries[0].errorMessage), /^handshake refused https:\/\/open\.feishu\.cn\?…$/);
+    assert.doesNotMatch(String(entries[0].errorMessage), /t{40}/);
+  } finally { f.stop(); }
+});
+
+test('message handling failure reports the error instead of swallowing it', async () => {
+  const { entries, log } = capture();
+  const f = new Feishu('cli_0123456789abcdef', 'fixture-secret', 'bot', log as never);
+  f.ws.start = async () => {};
+  try {
+    (f as unknown as { dispatchMessage(h: (m: unknown) => Promise<void>, d: unknown): unknown })
+      .dispatchMessage(async () => { throw new Error('boom'); }, rawMessage);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(entries.length, 1);
+    assert.equal(entries[0].stage, 'message-handling');
+    assert.equal(entries[0].messageId, 'm1');
+    assert.equal(entries[0].errorMessage, 'boom');
+  } finally { f.stop(); }
+});
+
+test('reconnect logs carry the stage and observed disconnect duration', async () => {
+  const { entries, log } = capture();
+  const f = new Feishu('cli_0123456789abcdef', 'fixture-secret', 'bot', log as never);
+  f.ws.start = async () => {};
+  try {
+    const started = f.start(async () => {}, { timeoutMs: 200 });
+    await new Promise(resolve => setImmediate(resolve));
+    hooks(f).onReady();
+    await started;
+    const wsHooks = f.ws as unknown as { onReconnecting(): void; onReconnected(): void };
+    wsHooks.onReconnecting();
+    assert.equal(entries[0].stage, 'feishu-reconnect');
+    wsHooks.onReconnected();
+    assert.equal(entries[1].stage, 'feishu-reconnect');
+    assert.equal(typeof entries[1].disconnectedMs, 'number');
+  } finally { f.stop(); }
+});
