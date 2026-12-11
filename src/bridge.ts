@@ -5,7 +5,7 @@ import { pino } from 'pino';
 import type { Store } from './store.ts';
 import type { Channel, Inbound, Runtime, TaskReply } from './types.ts';
 import { bounded } from './timeout.ts';
-import { errorFacts, type DiagnosticLogger } from './diagnostics.ts';
+import { errorFacts, type DiagnosticLogger, type LogStage } from './diagnostics.ts';
 import { isRetryableDelivery } from './delivery-error.ts';
 import { AgentFeatures } from './agent-features.ts';
 import { TaskFeedback } from './task-feedback.ts';
@@ -96,8 +96,8 @@ export class Bridge {
   }
   /** 会话键：应用+聊天+话题+用户+工作区；不同用户/话题不共享 Agent 会话。 */
   key(m: Inbound) { return JSON.stringify(['feishu', m.account, m.chat, m.thread, m.user, this.options.workspace]); }
-  private report(error: unknown, stage: string, task?: string) { this.log.error({ ...errorFacts(error), stage, task }, 'Bridge operation failed'); }
-  private fatal(error: unknown, stage: string, task?: string) {
+  private report(error: unknown, stage: LogStage, task?: string) { this.log.error({ ...errorFacts(error), stage, task }, 'Bridge operation failed'); }
+  private fatal(error: unknown, stage: LogStage, task?: string) {
     this.report(error, stage, task);
     if (this.stopping) return;
     this.stopping = true;

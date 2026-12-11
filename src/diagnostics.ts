@@ -3,6 +3,23 @@ import type { Logger } from 'pino';
 import { DeliveryError } from './delivery-error.ts';
 export type DiagnosticLogger = Pick<Logger, 'info' | 'warn' | 'error'>;
 
+/** 全部日志 stage 的契约；test/log-surface.test.ts 双向钉住它和 src 里的字面量。 */
+export const LOG_STAGES = [
+  // bridge.ts
+  'delivery', 'delivery-state', 'cancel-queue', 'interrupt-queue', 'start-queued', 'queued-execution',
+  'idle-cleanup', 'claim', 'native-command', 'send-file', 'read-result', 'reset-session',
+  'automatic-steering', 'enqueue', 'accept-task', 'timeout-cancel', 'unexpected-permission',
+  'plan-preference', 'plan-cancel', 'task-progress', 'execute', 'forget-session', 'cleanup',
+  'record-usage', 'save-result', 'touch-session', 'acp-cancel', 'shutdown-cancel',
+  // feishu.ts / feishu-replies.ts
+  'feishu-connection', 'feishu-watchdog',
+  'stream-create', 'stream-reply', 'stream-update', 'stream-activity', 'stream-activity-clear', 'stream-close',
+  // main.ts / bootstrap.ts / diagnostics.ts
+  'startup', 'shutdown', 'preheat', 'retention-sweep', 'runtime-cleanup',
+  'workspace-directory', 'state-directory', 'claude-config-directory', 'feishu-binding', 'database',
+] as const;
+export type LogStage = (typeof LOG_STAGES)[number];
+
 export class StartupStorageError extends Error {
   readonly stage: 'workspace-directory' | 'state-directory' | 'claude-config-directory' | 'feishu-binding' | 'database';
   readonly storagePath: string;

@@ -2,6 +2,7 @@
 import { createHash } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import { DeliveryError, isRetryableDelivery } from './delivery-error.ts';
+import type { LogStage } from './diagnostics.ts';
 import type { Inbound, TaskReply } from './types.ts';
 import { TaskState, TaskLimits } from './task.ts';
 
@@ -108,8 +109,8 @@ export class FeishuReplies {
   // posted 保存已确认分片，避免长回复中途失败后从头重复发送。
   private readonly tasks = new Map<string, ReplyState>();
   private transport: ReplyTransport;
-  private warn: (stage: string, error: unknown) => void;
-  constructor(transport: ReplyTransport, warn: (stage: string, error: unknown) => void) {
+  private warn: (stage: LogStage, error: unknown) => void;
+  constructor(transport: ReplyTransport, warn: (stage: LogStage, error: unknown) => void) {
     this.transport = transport; this.warn = warn;
   }
   private key(m: Inbound, task: string) { return JSON.stringify([m.account, m.chat, m.id, task]); }
