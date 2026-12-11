@@ -46,7 +46,7 @@ export class Store {
       CREATE TABLE IF NOT EXISTS task_usage (task TEXT PRIMARY KEY, input_tokens INTEGER NOT NULL DEFAULT 0, cached_input INTEGER NOT NULL DEFAULT 0,
         cached_write INTEGER NOT NULL DEFAULT 0, output_tokens INTEGER NOT NULL DEFAULT 0, context_used INTEGER, context_size INTEGER, cost_usd REAL, at INTEGER NOT NULL);`);
     // 版本隔离迁移：旧库缺 acp_version 列时补齐；存量行保持 NULL，读取方按不匹配处理（升级后强制一次新会话）。
-    // 不用 PRAGMA table_info——它留下的未终结语句句柄在 Windows 上会锁住库文件；重复列的报错即是"已迁移"。
+    // exec + 容错重复列即可幂等，省掉 PRAGMA 预查的语句句柄；重复列的报错即是"已迁移"。
     for (const table of ['sessions', 'session_history']) {
       try { this.db.exec(`ALTER TABLE ${table} ADD COLUMN acp_version TEXT`); }
       catch (error) { if (!/duplicate column name/i.test(String(error))) throw error; }

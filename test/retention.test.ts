@@ -104,7 +104,7 @@ test('restart preserves an existing result for an interrupted running task', () 
   } finally { rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }); }
 });
 
-test('a legacy mapping without a timestamp remains available for explicit resume only', () => {
+test('a legacy mapping without a timestamp is retired from auto and explicit resume', () => {
   const dir = mkdtempSync(join(tmpdir(), 'bridge-retention-'));
   const path = join(dir, 'bridge.db');
   try {
