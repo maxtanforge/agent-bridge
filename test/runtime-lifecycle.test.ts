@@ -216,3 +216,64 @@ test('a typed provider error in an end_turn response is not recorded as success'
   const session = await rt.open(undefined, () => {}, permission);
   await assert.rejects(rt.prompt(session, 'foreground-provider-error'), /Claude prompt failed/);
 }));
+
+test('release closes the session and the next task reuses the adapter process', async () => scenario({}, async (rt, calls) => {
+  const session = await rt.open(undefined, () => {}, permission); const pid = rt.process!.pid;
+  assert.equal(rt.lastOpenResident, false);
+  assert.deepEqual(await rt.release(), { leftover: 0, resident: true });
+  assert.equal(calls().filter(c => c.method === 'session/close').length, 1);
+  assert.equal(rt.process!.pid, pid, 'the adapter stays up');
+  await rt.open(session, () => {}, permission);
+  assert.equal(rt.process!.pid, pid, 'the next task adopts the resident process');
+  assert.equal(rt.lastOpenResident, true);
+  assert.equal(await rt.prompt(session, 'next'), 'end_turn');
+}));
+test('release falls back to a full stop when the negotiated close fails', async () => scenario({ hangClose: true }, async rt => {
+  await rt.open(undefined, () => {}, permission);
+  assert.deepEqual(await rt.release(), { leftover: 0, resident: false });
+  assert.equal(rt.process, undefined);
+}));
+test('release falls back to a full stop when close is not advertised', async () => scenario({ close: false }, async (rt, calls) => {
+  await rt.open(undefined, () => {}, permission);
+  assert.deepEqual(await rt.release(), { leftover: 0, resident: false });
+  assert.equal(calls().filter(c => c.method === 'session/close').length, 0);
+  assert.equal(rt.process, undefined);
+}));
+test('stop terminates a released adapter', async () => scenario({}, async rt => {
+  await rt.open(undefined, () => {}, permission);
+  await rt.release();
+  assert.ok(rt.process);
+  await rt.stop();
+  assert.equal(rt.process, undefined);
+}));
+test('stop during an in-flight release still terminates the process', async () => scenario({ closeDelayMs: 150 }, async rt => {
+  await rt.open(undefined, () => {}, permission);
+  const [released] = await Promise.all([rt.release(), rt.stop()]);
+  assert.deepEqual(released, { leftover: 0, resident: true });
+  assert.equal(rt.process, undefined, 'a full stop is never swallowed by an in-flight release');
+}));
+test('a resident adapter that died is replaced on the next open', async () => scenario({}, async rt => {
+  const session = await rt.open(undefined, () => {}, permission); const pid = rt.process!.pid;
+  await rt.release();
+  const exited = new Promise(resolve => rt.process!.once('exit', resolve));
+  rt.process!.kill('SIGKILL'); await exited;
+  await rt.open(session, () => {}, permission);
+  assert.notEqual(rt.process!.pid, pid);
+  assert.equal(rt.lastOpenResident, false);
+}));
+test('a failed open on a resident adapter terminates it', async () => scenario({ fail: true }, async rt => {
+  await rt.open(undefined, () => {}, permission);
+  await rt.release();
+  await assert.rejects(rt.open('saved', () => {}, permission));
+  assert.equal(rt.process, undefined);
+}));
+test('notifications that arrive between tasks are dropped after release', async () => scenario({}, async rt => {
+  let first = ''; let second = '';
+  const session = await rt.open(undefined, text => first += text, permission);
+  await rt.prompt(session, 'late'); // fixture 在 100 毫秒后补发一条同会话的通知
+  await rt.release();
+  await new Promise(resolve => setTimeout(resolve, 200));
+  await rt.open(session, text => second += text, permission);
+  assert.equal(await rt.prompt(session, 'delayed'), 'end_turn');
+  assert.equal(first, 'live'); assert.equal(second, 'new task');
+}));

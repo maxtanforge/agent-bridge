@@ -6,11 +6,14 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { AcpRuntime } from '../src/runtime.ts';
 
-// Bridge 每个任务结束都要让 Adapter 及其 CLI 进程干净退出。本测试用已安装的真实 Adapter
-// 和原生 CLI 走完一轮对话后调用 stop()；只模拟模型端点，不使用真实凭据，也不访问外网。
-// 冷启动实测 3–25 秒，整体超时放宽到 3 分钟。运行时给每个协议请求的预算是 30 秒：
-// 机器满载时冷启动会超过它，本测试就以 Request cancelled 失败，和生产的「任务准备失败」同源。
-test('the locked adapter exits on stdin EOF after a turn and needs no signal', { timeout: 180000 }, async () => {
+type Signals = Array<NodeJS.Signals | 0>;
+
+// Bridge 的任务收尾要保证会话干净关闭：常驻的 Adapter 进程留给下一任务，完整停止时它及其 CLI 进程干净退出。
+// 本组测试用已安装的真实 Adapter 和原生 CLI 走完对话后调用 release()/stop()；只模拟模型端点，
+// 不使用真实凭据，也不访问外网。冷启动实测 3–25 秒，整体超时放宽到 3 分钟。运行时给每个协议请求的
+// 预算是 30 秒：机器满载时冷启动会超过它，测试就以 Request cancelled 失败，和生产的「任务准备失败」同源。
+/** 真实 Adapter + 本地 mock 模型端点；run 结束后恢复环境变量并清理临时目录。 */
+async function withRealAdapter(run: (runtime: AcpRuntime, signals: Signals) => Promise<void>) {
   const root = mkdtempSync(join(tmpdir(), 'bridge-lifecycle-'));
   const workspace = join(root, 'workspace');
   mkdirSync(workspace);
@@ -41,7 +44,7 @@ test('the locked adapter exits on stdin EOF after a turn and needs no signal', {
     res.end();
   });
   const previous = { ...process.env };
-  const signals: Array<NodeJS.Signals | 0> = [];
+  const signals: Signals = [];
   class Recording extends AcpRuntime {
     protected override signalProcess(child: NonNullable<AcpRuntime['process']>, signal: NodeJS.Signals | 0) {
       signals.push(signal); return super.signalProcess(child, signal);
@@ -60,27 +63,7 @@ test('the locked adapter exits on stdin EOF after a turn and needs no signal', {
       ANTHROPIC_BASE_URL: `http://127.0.0.1:${address.port}`, ANTHROPIC_API_KEY: 'local-test',
       NO_PROXY: '127.0.0.1', HTTP_PROXY: 'http://127.0.0.1:1', HTTPS_PROXY: 'http://127.0.0.1:1',
     });
-    let output = '';
-    const session = await runtime.open(undefined, text => { output += text; },
-      async () => ({ outcome: { outcome: 'cancelled' as const } }));
-    const pid = runtime.process?.pid;
-    assert.ok(pid);
-    assert.equal(await runtime.prompt(session, '只回复 OK'), 'end_turn');
-    assert.equal(output.trim(), 'OK');
-    await runtime.stop();
-    assert.equal(runtime.process, undefined);
-    assert.deepEqual(signals, [], 'the adapter and its CLI leave on their own');
-    // POSIX：stop() 以「没有还会运行的成员」为准；僵尸要等父进程或 PID 1 回收才从进程组消失，
-    // 所以这里限时等待整个进程组真正消失，而不是在 stop() 返回的同一刻断言。
-    if (process.platform !== 'win32') {
-      let gone = false;
-      for (const end = Date.now() + 5000; !gone && Date.now() < end;) {
-        try { process.kill(-pid, 0); }
-        catch (error) { gone = (error as NodeJS.ErrnoException).code === 'ESRCH'; }
-        if (!gone) await new Promise(resolve => setTimeout(resolve, 25));
-      }
-      assert.equal(gone, true, 'process group still exists after stop()');
-    }
+    await run(runtime, signals);
   } finally {
     await runtime.stop().catch(() => {});
     for (const key of Object.keys(process.env)) if (!(key in previous)) delete process.env[key];
@@ -90,4 +73,46 @@ test('the locked adapter exits on stdin EOF after a turn and needs no signal', {
     // Windows 上 CLI 可能比 Adapter 晚几毫秒退出并占用工作目录。
     rmSync(root, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
   }
-});
+}
+
+const permission = async () => ({ outcome: { outcome: 'cancelled' as const } });
+
+test('the locked adapter exits on stdin EOF after a turn and needs no signal', { timeout: 180000 }, async () => withRealAdapter(async (runtime, signals) => {
+  let output = '';
+  const session = await runtime.open(undefined, text => { output += text; }, permission);
+  const pid = runtime.process?.pid;
+  assert.ok(pid);
+  assert.equal(await runtime.prompt(session, '只回复 OK'), 'end_turn');
+  assert.equal(output.trim(), 'OK');
+  await runtime.stop();
+  assert.equal(runtime.process, undefined);
+  assert.deepEqual(signals, [], 'the adapter and its CLI leave on their own');
+  // POSIX：stop() 以「没有还会运行的成员」为准；僵尸要等父进程或 PID 1 回收才从进程组消失，
+  // 所以这里限时等待整个进程组真正消失，而不是在 stop() 返回的同一刻断言。
+  if (process.platform !== 'win32') {
+    let gone = false;
+    for (const end = Date.now() + 5000; !gone && Date.now() < end;) {
+      try { process.kill(-pid, 0); }
+      catch (error) { gone = (error as NodeJS.ErrnoException).code === 'ESRCH'; }
+      if (!gone) await new Promise(resolve => setTimeout(resolve, 25));
+    }
+    assert.equal(gone, true, 'process group still exists after stop()');
+  }
+}));
+
+test('a released adapter serves the next task in the same process', { timeout: 180000 }, async () => withRealAdapter(async (runtime, signals) => {
+  let first = ''; let second = '';
+  const session = await runtime.open(undefined, text => first += text, permission);
+  const pid = runtime.process?.pid;
+  assert.ok(pid);
+  assert.equal(await runtime.prompt(session, '只回复 OK'), 'end_turn');
+  assert.deepEqual(await runtime.release(), { leftover: 0, resident: true });
+  assert.equal(runtime.process?.pid, pid);
+  await runtime.open(session, text => second += text, permission);
+  assert.equal(runtime.process?.pid, pid, 'the second task reuses the resident process');
+  assert.equal(runtime.lastOpenResident, true);
+  assert.equal(await runtime.prompt(session, '只回复 OK'), 'end_turn');
+  assert.equal(first.trim(), 'OK'); assert.equal(second.trim(), 'OK', 'the second task only receives its own output');
+  assert.deepEqual(signals, [], 'no signal is ever sent to the process group');
+  await runtime.release();
+}));

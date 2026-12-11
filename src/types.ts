@@ -108,6 +108,15 @@ export interface Runtime {
   cancel(session: string): Promise<void>;
   /** 最近一次 stop() 清理后仍残留的进程数（SIGKILL 后）；0 表示干净。测试替身可不实现。 */
   readonly lastStopLeftover?: number;
+  /** 最近一次 open() 是否复用了常驻的 Adapter 进程。测试替身可不实现。 */
+  readonly lastOpenResident?: boolean;
+  /**
+   * 任务级收尾：协商关闭会话并保留 Adapter 进程给下一任务复用；无法确认会话已干净关闭时
+   * 退回完整 stop()。测试替身可不实现，Bridge 那时沿用 stop()。
+   */
+  release?(): Promise<ReleaseResult>;
   /** 终止 Adapter 及其进程组；可重入，清理失败时保留句柄供再次调用。 */
   stop(): Promise<void>;
 }
+/** release() 的结果：resident 为 true 表示 Adapter 被保留；false 表示已退回完整终止，leftover 是其后仍残留的进程数。 */
+export type ReleaseResult = { leftover: number; resident: boolean };

@@ -7,7 +7,7 @@ import { dirname, join } from 'node:path';
 import { z } from 'zod';
 import { client, ndJsonStream, PROTOCOL_VERSION, type ClientConnection, CreateElicitationRequest, type SessionNotification } from '@agentclientprotocol/sdk/unstable';
 import attributionSettings from './claude-attribution.json' with { type: 'json' };
-import type { Runtime, RuntimeHooks, RuntimeOptions, AgentQuestion, PromptAttachment } from './types.ts';
+import type { Runtime, ReleaseResult, RuntimeHooks, RuntimeOptions, AgentQuestion, PromptAttachment } from './types.ts';
 import { collectGroup, groupLeftover, stateAlive, type GroupMember } from './proc.ts';
 import { version } from './version.ts';
 import { ClaudeBackground } from './claude-background.ts';
@@ -125,6 +125,10 @@ export class AcpRuntime implements Runtime {
   private options: RuntimeOptions;
   /** 最近一次 stop() 清理后仍残留的进程数；SIGKILL 后仍有成员时在 terminate 里记数。 */
   lastStopLeftover: number | undefined = undefined;
+  /** 最近一次 open() 是否复用了常驻（预热或上一任务留下的）Adapter 进程。 */
+  lastOpenResident: boolean | undefined = undefined;
+  /** 进行中的 release()：期间的 stop() 排在它之后，完整停止不能被「只关会话」吞掉。 */
+  private releaseInFlight?: Promise<ReleaseResult>;
   private closeSession?: string;
   private closeSupported = false;
   private prompting = false;
@@ -160,10 +164,11 @@ export class AcpRuntime implements Runtime {
     const abort = () => { void this.stop().catch(() => {}); };
     signal?.addEventListener('abort', abort, { once: true });
     try {
-    // 复用预热连接（尚无会话且存活）；否则先停掉遗留进程，再冷启动。
-    if (!(this.preheated && this.connection && !this.connection.signal.aborted && this.process)) {
-      // ACP v1 prompt completion does not establish background quiescence. Give
-      // each task its own process so late events cannot reach the next task.
+    // 复用常驻或预热的连接（尚无会话且存活）；否则先停掉遗留进程，再冷启动。
+    // 每个任务仍开自己的会话：任务之间到达的通知找不到活跃的 run，因此到不了下一任务。
+    const resident = this.preheated && !!this.connection && !this.connection.signal.aborted && !!this.process;
+    this.lastOpenResident = resident;
+    if (!resident) {
       await this.stop();
       signal?.throwIfAborted();
       try { await this.connect(signal); }
@@ -501,6 +506,8 @@ export class AcpRuntime implements Runtime {
   }
   /** 终止 Adapter 及其进程组；同一轮清理共享 Promise，失败时保留句柄供再次清理。 */
   stop(): Promise<void> {
+    // 进行中的「只关会话」不能吞掉一次完整停止：等它结束再终止。
+    if (this.releaseInFlight) return this.releaseInFlight.catch(() => {}).then(() => this.stop());
     if (this.stopping) return this.stopping;
     this.lifetime.abort();
     this.steering = false;
@@ -523,7 +530,7 @@ export class AcpRuntime implements Runtime {
     const cleanup = Promise.resolve().then(async () => {
       if (connection && closeSession && !connection.signal.aborted) {
         try {
-          await connection.agent.request('session/close', { sessionId: closeSession }, { cancellationSignal: AbortSignal.timeout(1000), stopWaitingOnCancel: true });
+          await connection.agent.request('session/close', { sessionId: closeSession }, { cancellationSignal: AbortSignal.timeout(this.closeTimeoutMs), stopWaitingOnCancel: true });
         } catch { /* Closing is best effort; process termination remains mandatory. */ }
       }
       try { connection?.close(); }
@@ -534,9 +541,43 @@ export class AcpRuntime implements Runtime {
     this.stopping = pending;
     return pending;
   }
+  /** 任务级收尾：协商关闭会话、保留 Adapter 进程供下一任务复用（重新标记为预热连接）。
+   *  不能确认会话已干净关闭时退回完整 stop()：交接工作区前不能留下仍在运行的进程。 */
+  release(): Promise<ReleaseResult> {
+    if (this.releaseInFlight) return this.releaseInFlight;
+    if (this.stopping) return this.stopping.then(() => ({ leftover: this.lastStopLeftover ?? 0, resident: false }));
+    const child = this.process;
+    const connection = this.connection;
+    const sessionId = this.closeSupported ? this.closeSession : undefined;
+    const busy = this.prompting;
+    this.lifetime.abort();
+    this.run = undefined; this.background = undefined; this.backgroundActivity = undefined; this.backgroundSummary = undefined;
+    this.prompting = false; this.expectedMode = undefined; this.preheated = false;
+    this.closeSession = undefined; this.readySession = undefined;
+    // 显式判断而不是布尔变量：闭包里的 connection 要靠它收窄类型。
+    if (!child?.pid || !connection || !sessionId || connection.signal.aborted || busy) return this.terminateAfterRelease();
+    const pending = (async () => {
+      try {
+        await connection.agent.request('session/close', { sessionId }, { cancellationSignal: AbortSignal.timeout(this.closeTimeoutMs), stopWaitingOnCancel: true });
+      } catch { return this.terminateAfterRelease(); }
+      this.preheated = true;
+      return { leftover: 0, resident: true as const };
+    })();
+    const tracked = pending.finally(() => { if (this.releaseInFlight === tracked) this.releaseInFlight = undefined; });
+    this.releaseInFlight = tracked;
+    return tracked;
+  }
+  /** release 的回退：先让出进行中的标记，再走正常的完整停止。 */
+  private async terminateAfterRelease(): Promise<ReleaseResult> {
+    this.releaseInFlight = undefined;
+    await this.stop();
+    return { leftover: this.lastStopLeftover ?? 0, resident: false };
+  }
   protected useProcessGroups = process.platform !== 'win32';
   protected terminationGraceMs = 1500;
   protected terminationTimeoutMs = 1500;
+  /** 协商 session/close 的上限；stop() 与 release() 共用。 */
+  protected closeTimeoutMs = 1000;
   /** stdin EOF 后等 Adapter 自行退出的上限；SDK 在 EOF 后先给 CLI 2 秒才发 SIGTERM。 */
   protected exitGraceMs = 2500;
   /** Linux：进程组内的成员；其它平台或 /proc 不可读时返回 undefined，存活判定回退到 kill(-pgid, 0)。 */

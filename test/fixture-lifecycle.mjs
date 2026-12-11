@@ -50,7 +50,7 @@ createInterface({ input: process.stdin }).on('line', line => {
     configOptions.find(o => o.id === m.params.configId).currentValue = m.params.value;
     return result({ configOptions });
   }
-  if (m.method === 'session/close') { if (!config.hangClose) result({}); return; }
+  if (m.method === 'session/close') { if (config.closeDelayMs) setTimeout(() => result({}), config.closeDelayMs); else if (!config.hangClose) result({}); return; }
   if (m.method === '_session/steering') return result({ outcome: 'injected' });
   if (m.method === 'session/cancel') { if (pending) send({ id: pending, result: { stopReason: 'cancelled' } }); return; }
   if (m.method === 'session/prompt') {
