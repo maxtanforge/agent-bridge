@@ -129,6 +129,14 @@ export class AcpRuntime implements Runtime {
   lastOpenResident: boolean | undefined = undefined;
   /** 进行中的 release()：期间的 stop() 排在它之后，完整停止不能被「只关会话」吞掉。 */
   private releaseInFlight?: Promise<ReleaseResult>;
+  /** 最近一次 open() 是否复用了上一任务保留的活会话。 */
+  lastOpenLive: boolean | undefined = undefined;
+  /** 本次 open() 复用活会话时的费用差值基线（上一任务结束时的累计读数）；其余为 undefined。 */
+  costBaseline: number | undefined = undefined;
+  /** 保留的活会话最近一次累计费用读数（Adapter 在同一进程内累计上报）。 */
+  private liveCost?: number;
+  /** 保留会话的到期关闭：期限内没有下一任务就 release()。 */
+  private sessionTimer?: ReturnType<typeof setTimeout>;
   private closeSession?: string;
   private closeSupported = false;
   private prompting = false;
@@ -152,6 +160,8 @@ export class AcpRuntime implements Runtime {
   private preheated = false;
   private preheatTimer?: ReturnType<typeof setTimeout>;
   protected preheatTtlMs = 10 * 60 * 1000;
+  /** 保留的活会话闲置多久后关闭（进程保留）；会话打开期间模型侧可能有自主活动，所以不等进程的回收期限。 */
+  protected sessionTtlMs = 10 * 60 * 1000;
   constructor(cwd: string, entry?: string, options: RuntimeOptions = {}) {
     this.options = options;
     this.cwd = cwd;
@@ -164,10 +174,18 @@ export class AcpRuntime implements Runtime {
     const abort = () => { void this.stop().catch(() => {}); };
     signal?.addEventListener('abort', abort, { once: true });
     try {
-    // 复用常驻或预热的连接（尚无会话且存活）；否则先停掉遗留进程，再冷启动。
-    // 每个任务仍开自己的会话：任务之间到达的通知找不到活跃的 run，因此到不了下一任务。
+    // 上一任务的收尾（如保留会话的到期关闭）可能还在进行：等它结束再判断连接状态。
+    if (this.releaseInFlight) await this.releaseInFlight.catch(() => {});
+    // 常驻连接上若还开着上一任务保留的会话，而这次要换会话，先关掉它再切换：
+    // 实测活会话还在时恢复别的会话，原会话会继续开着。
+    if (this.preheated && this.closeSession && this.connection && !this.connection.signal.aborted && this.closeSession !== old) await this.release();
+    // 复用常驻或预热的连接；否则先停掉遗留进程，再冷启动。
+    // 同一会话的下一任务走下面的恢复路径：对活会话 resume 直接返回现有会话，不重启 CLI。
+    // 任务之间到达的通知找不到活跃的 run，因此到不了下一任务。
     const resident = this.preheated && !!this.connection && !this.connection.signal.aborted && !!this.process;
+    const live = resident && old !== undefined && old === this.closeSession;
     this.lastOpenResident = resident;
+    this.lastOpenLive = live;
     if (!resident) {
       await this.stop();
       signal?.throwIfAborted();
@@ -176,6 +194,9 @@ export class AcpRuntime implements Runtime {
     }
     this.preheated = false;
     this.clearPreheatTimer();
+    this.clearSessionTimer();
+    this.costBaseline = live ? this.liveCost : undefined;
+    this.liveCost = undefined;
     signal?.throwIfAborted();
     this.lifetime = new AbortController();
     this.expectedMode = undefined;
@@ -333,6 +354,11 @@ export class AcpRuntime implements Runtime {
     this.negotiated = init;
   }
   private notification({ sessionId, update: u }: SessionNotification, connection: ClientConnection) {
+    // 活会话最近一次累计费用读数：下一任务若直接复用这个会话，以它为差值的基线。
+    if (sessionId === this.closeSession && u.sessionUpdate === 'usage_update') {
+      const amount = (u as { cost?: { amount?: unknown } }).cost?.amount;
+      if (typeof amount === 'number' && Number.isFinite(amount)) this.liveCost = amount;
+    }
     const run = this.run;
     // 预热阶段尚无会话上下文，事件直接丢弃。
     if (!run || this.connection !== connection) return;
@@ -516,6 +542,7 @@ export class AcpRuntime implements Runtime {
     this.expectedMode = undefined;
     this.preheated = false;
     this.clearPreheatTimer();
+    this.clearSessionTimer();
     this.run = undefined;
     this.negotiated = undefined;
     const child = this.process;
@@ -551,6 +578,7 @@ export class AcpRuntime implements Runtime {
     const sessionId = this.closeSupported ? this.closeSession : undefined;
     const busy = this.prompting;
     this.lifetime.abort();
+    this.clearSessionTimer();
     this.run = undefined; this.background = undefined; this.backgroundActivity = undefined; this.backgroundSummary = undefined;
     this.prompting = false; this.expectedMode = undefined; this.preheated = false;
     this.closeSession = undefined; this.readySession = undefined;
@@ -581,6 +609,26 @@ export class AcpRuntime implements Runtime {
     this.releaseInFlight = undefined;
     await this.stop();
     return { leftover: this.lastStopLeftover ?? 0, resident: false };
+  }
+  /** 任务成功结束：会话保持打开、进程保留，同一会话的下一任务直接复用它；到期或换会话时再 release()。 */
+  keep(): Promise<ReleaseResult> {
+    if (this.stopping) return this.stopping.then(() => ({ leftover: this.lastStopLeftover ?? 0, resident: false }));
+    const connection = this.connection;
+    if (this.releaseInFlight || !connection || !this.closeSession || connection.signal.aborted || this.prompting) return this.release();
+    this.lifetime.abort();
+    this.run = undefined; this.background = undefined; this.backgroundActivity = undefined; this.backgroundSummary = undefined;
+    this.prompting = false; this.expectedMode = undefined; this.readySession = undefined;
+    this.preheated = true;
+    this.clearPreheatTimer(); this.clearSessionTimer();
+    this.sessionTimer = setTimeout(() => {
+      this.sessionTimer = undefined;
+      if (this.closeSession) void this.release().catch(() => {});
+    }, this.sessionTtlMs);
+    this.sessionTimer.unref?.();
+    return Promise.resolve({ leftover: 0, resident: true, live: true as const });
+  }
+  private clearSessionTimer() {
+    if (this.sessionTimer) { clearTimeout(this.sessionTimer); this.sessionTimer = undefined; }
   }
   protected useProcessGroups = process.platform !== 'win32';
   protected terminationGraceMs = 1500;

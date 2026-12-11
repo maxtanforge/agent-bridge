@@ -117,8 +117,18 @@ export interface Runtime {
    * 退回完整 stop()。测试替身可不实现，Bridge 那时沿用 stop()。
    */
   release?(): Promise<ReleaseResult>;
+  /**
+   * 任务成功结束：会话保持打开、进程保留，同一会话的下一任务直接复用它；到期、换会话或无法保留时
+   * 等同 release()。测试替身可不实现。
+   */
+  keep?(): Promise<ReleaseResult>;
+  /** 最近一次 open() 是否复用了保留的活会话。测试替身可不实现。 */
+  readonly lastOpenLive?: boolean;
+  /** 本次 open() 复用保留的活会话时的费用差值基线；不存在时为 undefined。 */
+  readonly costBaseline?: number;
   /** 终止 Adapter 及其进程组；可重入，清理失败时保留句柄供再次调用。 */
   stop(): Promise<void>;
 }
-/** release() 的结果：resident 为 true 表示 Adapter 被保留；false 表示已退回完整终止，leftover 是其后仍残留的进程数。 */
-export type ReleaseResult = { leftover: number; resident: boolean };
+/** release() 的结果：resident 为 true 表示 Adapter 被保留；false 表示已退回完整终止，leftover 是其后仍残留的进程数。
+ *  live 只由 keep() 的成功结果携带，表示会话也被保留打开。 */
+export type ReleaseResult = { leftover: number; resident: boolean; live?: true };

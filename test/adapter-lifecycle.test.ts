@@ -116,3 +116,18 @@ test('a released adapter serves the next task in the same process', { timeout: 1
   assert.deepEqual(signals, [], 'no signal is ever sent to the process group');
   await runtime.release();
 }));
+
+test('a kept session serves the next task without a reload', { timeout: 180000 }, async () => withRealAdapter(async (runtime, signals) => {
+  let first = ''; let second = '';
+  const session = await runtime.open(undefined, text => first += text, permission);
+  const pid = runtime.process?.pid;
+  assert.ok(pid);
+  assert.equal(await runtime.prompt(session, '只回复 OK'), 'end_turn');
+  assert.deepEqual(await runtime.keep(), { leftover: 0, resident: true, live: true });
+  await runtime.open(session, text => second += text, permission);
+  assert.equal(runtime.process?.pid, pid); assert.equal(runtime.lastOpenLive, true);
+  assert.equal(await runtime.prompt(session, '只回复 OK'), 'end_turn');
+  assert.equal(first.trim(), 'OK'); assert.equal(second.trim(), 'OK');
+  assert.deepEqual(signals, []);
+  await runtime.release();
+}));

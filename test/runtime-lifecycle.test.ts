@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { AcpRuntime } from '../src/runtime.ts';
 const permission = async () => ({ outcome: { outcome: 'cancelled' as const } });
+class ShortSessionTtl extends AcpRuntime { protected override sessionTtlMs = 20; }
 async function scenario(config: object, run: (rt: AcpRuntime, calls: () => any[]) => Promise<void>, Runtime: typeof AcpRuntime = AcpRuntime) {
   const dir = mkdtempSync(join(tmpdir(), 'acp-lifecycle-'));
   writeFileSync(join(dir, 'config.json'), JSON.stringify(config));
@@ -284,4 +285,100 @@ test('a failed negotiated close reports the fallback reason', async () => scenar
   await rt.open(undefined, () => {}, permission);
   await rt.release();
   assert.deepEqual(fallbacks, ['close-failed']);
+}));
+
+test('a kept session is reused live by the next task', async () => scenario({}, async (rt, calls) => {
+  const session = await rt.open(undefined, () => {}, permission); const pid = rt.process!.pid;
+  await rt.prompt(session, 'next');
+  assert.deepEqual(await rt.keep(), { leftover: 0, resident: true, live: true });
+  assert.equal(rt.process!.pid, pid);
+  await rt.open(session, () => {}, permission);
+  assert.equal(rt.process!.pid, pid); assert.equal(rt.lastOpenLive, true); assert.equal(rt.lastOpenResident, true);
+  assert.equal(calls().filter(c => c.method === 'session/close').length, 0, 'the kept session is never closed between the two tasks');
+  assert.equal(calls().filter(c => c.method === 'session/resume').length, 1);
+  assert.equal(await rt.prompt(session, 'next'), 'end_turn');
+}));
+test('switching to another session closes the kept one first', async () => scenario({}, async (rt, calls) => {
+  await rt.open(undefined, () => {}, permission);
+  await rt.keep();
+  await rt.open('other', () => {}, permission);
+  const methods = calls().map(c => c.method);
+  const closed = methods.indexOf('session/close'); const resumed = methods.indexOf('session/resume');
+  assert.ok(closed >= 0 && closed < resumed, 'close precedes the switch');
+  assert.equal(calls().filter(c => c.method === 'session/close')[0].params.sessionId, 'saved');
+  assert.equal(rt.lastOpenLive, false);
+  assert.equal(await rt.prompt('other', 'next'), 'end_turn');
+}));
+test('a new session closes the kept one first', async () => scenario({}, async (rt, calls) => {
+  await rt.open(undefined, () => {}, permission);
+  await rt.keep();
+  await rt.open(undefined, () => {}, permission);
+  const methods = calls().map(c => c.method);
+  assert.ok(methods.indexOf('session/close') >= 0 && methods.indexOf('session/close') < methods.lastIndexOf('session/new'));
+  assert.equal(rt.lastOpenLive, false);
+}));
+test('a kept session is released when no next task arrives before the session TTL', async () => scenario({}, async (rt, calls) => {
+  await rt.open(undefined, () => {}, permission); const pid = rt.process!.pid;
+  await rt.keep();
+  await new Promise(resolve => setTimeout(resolve, 80));
+  assert.equal(calls().filter(c => c.method === 'session/close').length, 1);
+  assert.equal(rt.process!.pid, pid, 'the adapter stays');
+  await rt.open('saved', () => {}, permission);
+  assert.equal(rt.lastOpenLive, false); assert.equal(rt.process!.pid, pid, 'the process is still reused');
+}, ShortSessionTtl));
+test('open waits for an in-flight release of the kept session', async () => scenario({ closeDelayMs: 150 }, async rt => {
+  await rt.open(undefined, () => {}, permission); const pid = rt.process!.pid;
+  await rt.keep();
+  const closing = rt.release(); // 模拟到期关闭正在进行时下一任务开始
+  await rt.open('saved', () => {}, permission);
+  await closing;
+  assert.equal(rt.process!.pid, pid); assert.equal(rt.lastOpenLive, false);
+  assert.equal(await rt.prompt('saved', 'next'), 'end_turn');
+}));
+test('preferences are re-applied when a kept session is reused', async () => scenario({}, async (rt, calls) => {
+  const hooks = { model: 'a' };
+  await rt.open(undefined, () => {}, permission, undefined, hooks); const pid = rt.process!.pid;
+  await rt.prompt('saved', 'drift:model'); // 把会话里的当前值改成 b
+  await rt.keep();
+  await rt.open('saved', () => {}, permission, undefined, hooks);
+  assert.equal(rt.process!.pid, pid, 'same process, same live session');
+  assert.equal(rt.lastOpenLive, true);
+  assert.equal(calls().filter(c => c.method === 'session/set_config_option' && c.params.configId === 'model' && c.params.value === 'a').length, 2);
+}));
+test('keep falls back to release when the connection is gone', async () => scenario({}, async rt => {
+  await rt.open(undefined, () => {}, permission);
+  const exited = new Promise(resolve => rt.process!.once('exit', resolve));
+  rt.process!.kill('SIGKILL'); await exited;
+  assert.deepEqual(await rt.keep(), { leftover: 0, resident: false });
+}));
+test('stop terminates a kept session and its adapter', async () => scenario({}, async (rt, calls) => {
+  await rt.open(undefined, () => {}, permission);
+  await rt.keep();
+  await rt.stop();
+  assert.equal(calls().filter(c => c.method === 'session/close').length, 1);
+  assert.equal(rt.process, undefined);
+}));
+test('the cost baseline is the kept session’s last reading', async () => scenario({}, async rt => {
+  const usage = (amount: number) => (rt as unknown as { notification: (params: unknown, connection: unknown) => void })
+    .notification({ sessionId: 'saved', update: { sessionUpdate: 'usage_update', used: 10, size: 100, cost: { amount, currency: 'USD' } } }, rt.connection);
+  await rt.open(undefined, () => {}, permission);
+  assert.equal(rt.costBaseline, undefined, 'a fresh session has no baseline');
+  usage(0.66);
+  await rt.keep();
+  await rt.open('saved', () => {}, permission);
+  assert.equal(rt.lastOpenLive, true);
+  assert.equal(rt.costBaseline, 0.66);
+  await rt.keep();
+  await rt.open('other', () => {}, permission);
+  assert.equal(rt.costBaseline, undefined, 'another session has no baseline');
+}));
+test('notifications that arrive between tasks are dropped after keep', async () => scenario({}, async rt => {
+  let first = ''; let second = '';
+  const session = await rt.open(undefined, text => first += text, permission);
+  await rt.prompt(session, 'late'); // fixture 在 100 毫秒后补发一条同会话的通知
+  await rt.keep();
+  await new Promise(resolve => setTimeout(resolve, 200));
+  await rt.open(session, text => second += text, permission);
+  assert.equal(await rt.prompt(session, 'delayed'), 'end_turn');
+  assert.equal(first, 'live'); assert.equal(second, 'new task');
 }));
