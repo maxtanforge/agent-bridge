@@ -1,8 +1,18 @@
 import { createInterface } from 'node:readline';
+import { spawn } from 'node:child_process';
 import { readFileSync, appendFileSync } from 'node:fs';
 import { join } from 'node:path';
 const dir = process.env.CLAUDE_CONFIG_DIR;
 const config = JSON.parse(readFileSync(join(dir, 'config.json'), 'utf8'));
+const log = method => appendFileSync(join(dir, 'calls.jsonl'), JSON.stringify({ method }) + '\n');
+if (config.drainWorker) {
+  // Stands in for the CLI subprocess: only stdin EOF releases it, and the
+  // adapter may collect it only while it is still running itself.
+  const worker = spawn(process.execPath, ['-e', 'process.stdin.resume()'], { stdio: ['pipe', 'ignore', 'ignore'] });
+  appendFileSync(join(dir, 'calls.jsonl'), JSON.stringify({ method: 'worker-spawned', pid: worker.pid }) + '\n');
+  process.stdin.once('end', () => worker.stdin.end());
+  worker.once('exit', () => log('worker-reaped'));
+}
 const send = m => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...m }) + '\n');
 const modes = { currentModeId: 'bypassPermissions', availableModes: ['bypassPermissions', 'acceptEdits'].map(id => ({ id, name: id })) };
 const configOptions = ['model', 'effort'].map(id => ({ id, name: id, category: id === 'effort' ? 'thought_level' : 'model', type: 'select', currentValue: 'a', options: ['a', 'b'].map(value => ({ value, name: value })) }));

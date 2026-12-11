@@ -1,5 +1,6 @@
 /** ACP 运行时：stdio 协商、新建/恢复会话、免审批模式、prompt 和 Adapter 进程生命周期。 */
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
+import { readdirSync, readFileSync } from 'node:fs';
 import { Readable, Writable } from 'node:stream';
 import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
@@ -7,6 +8,7 @@ import { z } from 'zod';
 import { client, ndJsonStream, PROTOCOL_VERSION, type ClientConnection, CreateElicitationRequest, type SessionNotification } from '@agentclientprotocol/sdk/unstable';
 import attributionSettings from './claude-attribution.json' with { type: 'json' };
 import type { Runtime, RuntimeHooks, RuntimeOptions, AgentQuestion, PromptAttachment } from './types.ts';
+import { collectGroup, groupLeftover, stateAlive, type GroupMember } from './proc.ts';
 import { version } from './version.ts';
 import { ClaudeBackground } from './claude-background.ts';
 import { StopReason } from './task.ts';
@@ -397,6 +399,11 @@ export class AcpRuntime implements Runtime {
       if (value) env[variable] = value;
       else delete env[variable];
     }
+    // 数据卷里的 Claude 配置目录由 Bridge 传给 Agent；部署者显式设置的变量优先。
+    const claudeConfigDir = this.options.claudeConfigDir;
+    if (claudeConfigDir && !Object.entries(env).some(([key, value]) => key.toUpperCase() === 'CLAUDE_CONFIG_DIR' && value?.trim())) {
+      env.CLAUDE_CONFIG_DIR = claudeConfigDir;
+    }
     return env;
   }
   /** 预热：提前启动 Adapter 并完成 initialize，首个任务直接复用该连接；失败不影响任务。 */
@@ -519,8 +526,25 @@ export class AcpRuntime implements Runtime {
   protected useProcessGroups = process.platform !== 'win32';
   protected terminationGraceMs = 1500;
   protected terminationTimeoutMs = 1500;
+  /** stdin EOF 后等 Adapter 自行退出的上限；SDK 在 EOF 后先给 CLI 2 秒才发 SIGTERM。 */
+  protected exitGraceMs = 2500;
+  /** Linux：进程组内的成员；其它平台或 /proc 不可读时返回 undefined，存活判定回退到 kill(-pgid, 0)。 */
+  protected groupMembers(pgid: number): GroupMember[] | undefined {
+    if (process.platform !== 'linux') return undefined;
+    try {
+      return collectGroup(pgid, readdirSync('/proc'), entry => readFileSync(`/proc/${entry}/stat`, 'utf8'));
+    } catch { return undefined; }
+  }
+  protected liveGroupMembers(pgid: number): boolean | undefined {
+    return this.groupMembers(pgid)?.some(member => stateAlive(member.state));
+  }
   protected signalProcess(child: ChildProcessWithoutNullStreams, signal: NodeJS.Signals | 0): boolean {
     if (!child.pid) return false; // spawn failed before creating a process.
+    // 存活只看还会运行的成员：僵尸要等 PID 1 回收才消失，但它们不可能再执行代码。
+    if (signal === 0 && this.useProcessGroups) {
+      const live = this.liveGroupMembers(child.pid);
+      if (live !== undefined) return live;
+    }
     try {
       return process.kill(this.useProcessGroups ? -child.pid : child.pid, signal);
     } catch (error) {
@@ -544,11 +568,20 @@ export class AcpRuntime implements Runtime {
     // POSIX leader exit never substitutes for checking the entire process group.
     // On Windows exitCode/signalCode are only populated after exit is observed.
     if (gone()) return;
+    // 先走 Adapter 自己的关停路径：stdin EOF 让它正常退出，而不是在信号处理器里被终止。
+    // session/close 已让 SDK 结束 CLI 的输入；Adapter 存活期间 SDK 会先给 CLI 2 秒再发信号。
+    // 这里同样等整个进程组自行消失，不抢先向进程组发信号；仍不退出才升级。
+    if (child.stdin && child.stdin.writable) {
+      child.stdin.end();
+      if (await waitUntilGone(this.exitGraceMs)) return;
+    }
     this.signalProcess(child, 'SIGTERM');
     if (await waitUntilGone(this.terminationGraceMs)) return;
     this.signalProcess(child, 'SIGKILL');
-    if (!await waitUntilGone(this.terminationTimeoutMs)) {
-      throw Object.assign(new Error('ACP process termination timed out'), { code: 'ACP_TERMINATION_TIMEOUT' });
-    }
+    if (await waitUntilGone(this.terminationTimeoutMs)) return;
+    // SIGKILL 已送达：剩下的成员已收到致命信号，不会再执行代码。只记录，不阻塞工作区交接。
+    this.options.onLeftover?.(groupLeftover(this.useProcessGroups
+      ? this.groupMembers(child.pid) ?? []
+      : [{ pid: child.pid, state: '?', name: '' }]));
   }
 }

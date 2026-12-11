@@ -2,6 +2,7 @@
  *  依赖一律构造函数注入，接口集中在此以便测试以替身实现。 */
 import type { RequestPermissionRequest, RequestPermissionResponse, McpServer } from '@agentclientprotocol/sdk';
 import type { TaskReplyState } from './task.ts';
+import type { GroupLeftover } from './proc.ts';
 
 /** 进入 Bridge 的规范化消息，由 feishu.ts 从平台事件归一化产生。 */
 export interface Inbound {
@@ -81,7 +82,13 @@ export interface RuntimeHooks {
   onQuestion?: (question: AgentQuestion, signal?: AbortSignal) => Promise<QuestionAnswer>;
   mode?: 'plan' | 'bypassPermissions'; model?: string; effort?: string;
 }
-export interface RuntimeOptions { mcpServers?: McpServer[]; maxTurns?: number; maxBudgetUsd?: number }
+export interface RuntimeOptions {
+  mcpServers?: McpServer[]; maxTurns?: number; maxBudgetUsd?: number;
+  /** 传给 Agent 的 Claude 配置目录；环境中已有非空白的 CLAUDE_CONFIG_DIR 时不覆盖。 */
+  claudeConfigDir?: string;
+  /** SIGKILL 之后仍在进程组里的进程；它们已收到致命信号，不会再执行代码，只用于记录。 */
+  onLeftover?: (leftover: GroupLeftover) => void;
+}
 export interface Runtime {
   /**
    * 启动 Adapter 进程并建立免审批会话，返回 session ID。

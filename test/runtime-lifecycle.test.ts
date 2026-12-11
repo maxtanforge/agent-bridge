@@ -6,12 +6,12 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { AcpRuntime } from '../src/runtime.ts';
 const permission = async () => ({ outcome: { outcome: 'cancelled' as const } });
-async function scenario(config: object, run: (rt: AcpRuntime, calls: () => any[]) => Promise<void>) {
+async function scenario(config: object, run: (rt: AcpRuntime, calls: () => any[]) => Promise<void>, Runtime: typeof AcpRuntime = AcpRuntime) {
   const dir = mkdtempSync(join(tmpdir(), 'acp-lifecycle-'));
   writeFileSync(join(dir, 'config.json'), JSON.stringify(config));
   const previous = process.env.CLAUDE_CONFIG_DIR;
   process.env.CLAUDE_CONFIG_DIR = dir;
-  const rt = new AcpRuntime(process.cwd(), fileURLToPath(new URL('./fixture-lifecycle.mjs', import.meta.url)));
+  const rt = new Runtime(process.cwd(), fileURLToPath(new URL('./fixture-lifecycle.mjs', import.meta.url)));
   try { await run(rt, () => readFileSync(join(dir, 'calls.jsonl'), 'utf8').trim().split('\n').map(s => JSON.parse(s))); }
   finally { await rt.stop(); if (previous === undefined) delete process.env.CLAUDE_CONFIG_DIR; else process.env.CLAUDE_CONFIG_DIR = previous; rmSync(dir, { recursive: true }); }
 }
@@ -52,6 +52,25 @@ test('a proven-alive transcript resumes without skipping status', async () => sc
   assert.equal(calls().filter(c => c.method === 'session/status').length, 1);
   assert.equal(calls().filter(c => c.method === 'session/resume').length, 1);
 }));
+test('a responsive adapter exits on stdin EOF and collects its worker before any signal', async () => {
+  const signals: Array<NodeJS.Signals | 0> = [];
+  class Recording extends AcpRuntime {
+    protected override signalProcess(child: NonNullable<AcpRuntime['process']>, signal: NodeJS.Signals | 0) {
+      signals.push(signal); return super.signalProcess(child, signal);
+    }
+  }
+  // A signal-first shutdown orphans the worker; nothing may be left running after the test.
+  const workers: number[] = [];
+  try { await scenario({ drainWorker: true }, async (rt, calls) => {
+    await rt.open(undefined, () => {}, permission);
+    for (const call of calls()) if (call.method === 'worker-spawned') workers.push(call.pid);
+    await rt.stop();
+    assert.ok(calls().some(call => call.method === 'worker-reaped'), 'the adapter collects its worker before it exits');
+    assert.equal(rt.process, undefined);
+    assert.deepEqual(signals, [], 'no signal is needed when the adapter exits on its own');
+  }, Recording); }
+  finally { for (const pid of workers) { try { process.kill(pid); } catch { /* already gone */ } } }
+});
 test('negotiated close precedes termination and has bounded grace', async () => scenario({ hangClose: true }, async (rt, calls) => {
   await rt.open(undefined, () => {}, permission);
   const start = Date.now(); await rt.stop();

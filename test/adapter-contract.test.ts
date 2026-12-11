@@ -64,7 +64,8 @@ test('the locked adapter serves the session lifecycle Bridge depends on', { time
     connection.close();
     child.kill();
     await new Promise(resolve => child.on('exit', resolve));
-    rmSync(configDir, { recursive: true, force: true });
-    rmSync(cwd, { recursive: true, force: true });
+    // CLI 可能比被杀的 Adapter 晚几十毫秒退出，期间仍占用这两个目录（Windows 上删除会报 EPERM）。
+    rmSync(configDir, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
+    rmSync(cwd, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
   }
 });

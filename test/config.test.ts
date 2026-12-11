@@ -6,21 +6,29 @@ test('image paths default inside the data volume for unset and blank settings', 
   const data = '/data';
   const binding = { FEISHU_APP_ID: 'cli_0123456789abcdef', FEISHU_APP_SECRET: 's', FEISHU_BOT_OPEN_ID: 'b', ALLOWED_USERS: 'u' };
   for (const value of [undefined, '', '   ']) {
-    const input = { AGENTBRIDGE_DATA_DIR: data, WORKSPACE_ROOT: value, WORKSPACE_PROJECT: value, DATABASE_PATH: value, ...binding };
+    const input = { AGENTBRIDGE_DATA_DIR: data, WORKSPACE_ROOT: value, WORKSPACE_PROJECT: value, DATABASE_PATH: value, CLAUDE_CONFIG_DIR: value, ...binding };
     for (const schema of [baseConfigSchema, configSchema]) {
       const config = schema.parse(input);
       assert.equal(config.WORKSPACE_ROOT, join(data, 'workspace'));
       assert.equal(config.WORKSPACE_PROJECT, '.');
       assert.equal(config.DATABASE_PATH, join(data, 'bridge', 'agentbridge.db'));
+      assert.equal(config.CLAUDE_CONFIG_DIR, join(data, 'claude'));
+      assert.equal(config.AGENTBRIDGE_DATA_DIR, data);
     }
   }
   const custom = { WORKSPACE_ROOT: '/custom', WORKSPACE_PROJECT: 'my-project', DATABASE_PATH: '/custom/state.db' };
-  const configured = baseConfigSchema.parse({ AGENTBRIDGE_DATA_DIR: data, ...custom });
+  const configured = baseConfigSchema.parse({ AGENTBRIDGE_DATA_DIR: data, ...custom, CLAUDE_CONFIG_DIR: '/custom/claude' });
   assert.equal(configured.WORKSPACE_ROOT, custom.WORKSPACE_ROOT);
   assert.equal(configured.WORKSPACE_PROJECT, custom.WORKSPACE_PROJECT);
   assert.equal(configured.DATABASE_PATH, custom.DATABASE_PATH);
+  assert.equal(configured.CLAUDE_CONFIG_DIR, '/custom/claude');
   assert.equal(baseConfigSchema.safeParse({}).success, false);
   assert.equal(baseConfigSchema.parse({ WORKSPACE_ROOT: '.' }).DATABASE_PATH, 'data/agentbridge.db');
+  // 不设数据目录的本地 Node 不推导 Claude 配置目录；空白的数据目录等同未设置
+  assert.equal(baseConfigSchema.parse({ WORKSPACE_ROOT: '.' }).CLAUDE_CONFIG_DIR, undefined);
+  const blank = baseConfigSchema.parse({ AGENTBRIDGE_DATA_DIR: '   ', WORKSPACE_ROOT: '.' });
+  assert.equal(blank.AGENTBRIDGE_DATA_DIR, undefined);
+  assert.equal(blank.CLAUDE_CONFIG_DIR, undefined);
 });
 
 test('application name is optional, trims whitespace and keeps the default for blank values', () => {

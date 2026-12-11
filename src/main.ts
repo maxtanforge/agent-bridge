@@ -24,7 +24,7 @@ async function main() {
   if (!parsed.success) { log.error({ fields: parsed.error.issues.map(i => i.path.join('.')) }, 'Invalid configuration'); process.exitCode = 1; return; }
   const base = parsed.data;
   const checkOnly = process.argv.includes('--check');
-  const dataVolume = process.env.AGENTBRIDGE_DATA_DIR;
+  const dataVolume = base.AGENTBRIDGE_DATA_DIR;
   if (!checkOnly && dataVolume && base.WORKSPACE_ROOT === join(dataVolume, 'workspace')) {
     try {
       mkdirSync(base.WORKSPACE_ROOT, { recursive: true, mode: 0o700 });
@@ -33,7 +33,11 @@ async function main() {
     }
   }
   const cwd = workspacePath(base.WORKSPACE_ROOT, base.WORKSPACE_PROJECT);
-  const runtime = new AcpRuntime(cwd, undefined, loadRuntimeConfig(base.CLAUDE_RUNTIME_CONFIG, cwd));
+  const runtime = new AcpRuntime(cwd, undefined, {
+    ...loadRuntimeConfig(base.CLAUDE_RUNTIME_CONFIG, cwd),
+    claudeConfigDir: base.CLAUDE_CONFIG_DIR,
+    onLeftover: leftover => log.warn({ ...leftover, stage: 'runtime-cleanup' }, 'Adapter processes remained after SIGKILL; they cannot run anymore'),
+  });
   accessSync(runtime.entry);
   const databasePath = base.DATABASE_PATH;
   const stateDirectory = resolve(dirname(databasePath));
@@ -50,6 +54,15 @@ async function main() {
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
         throw new StartupStorageError('database', resolve(databasePath), error);
       }
+    }
+  }
+  // 数据卷里的 Claude 配置目录由 Bridge 创建并确认可写；显式设置在别处的目录不归 Bridge 管。
+  if (!checkOnly && dataVolume && base.CLAUDE_CONFIG_DIR === join(dataVolume, 'claude')) {
+    try {
+      mkdirSync(base.CLAUDE_CONFIG_DIR, { recursive: true, mode: 0o700 });
+      accessSync(base.CLAUDE_CONFIG_DIR, constants.W_OK | constants.X_OK);
+    } catch (error) {
+      throw new StartupStorageError('claude-config-directory', base.CLAUDE_CONFIG_DIR, error);
     }
   }
   const startup = new AbortController();

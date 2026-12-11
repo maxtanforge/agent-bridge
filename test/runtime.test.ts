@@ -1,8 +1,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { realpathSync, readFileSync } from 'node:fs';
 import { AcpRuntime } from '../src/runtime.ts';
+import { stateAlive, type GroupMember } from '../src/proc.ts';
+import type { RuntimeOptions } from '../src/types.ts';
 
 test('real stdio transports initialize, session, text and permission', async () => {
   const rt = new AcpRuntime(process.cwd(), fileURLToPath(new URL('./fixture-agent.mjs', import.meta.url)));
@@ -126,6 +129,28 @@ test('runtime forwards deployment model, registry, proxy, locale and certificate
     for (const [key, value] of Object.entries(previous)) {
       if (value === undefined) delete process.env[key]; else process.env[key] = value;
     }
+  }
+});
+
+test('runtime passes the derived Claude config dir to the adapter unless the environment already sets it', async () => {
+  const previous = process.env.CLAUDE_CONFIG_DIR;
+  delete process.env.CLAUDE_CONFIG_DIR;
+  const seenByAdapter = async (claudeConfigDir?: string) => {
+    let text = '';
+    const rt = new AcpRuntime(process.cwd(), fixture, { claudeConfigDir });
+    try {
+      const session = await rt.open(undefined, chunk => { text += chunk; }, permission);
+      await rt.prompt(session, 'environment');
+      return (JSON.parse(text) as Record<string, string>).CLAUDE_CONFIG_DIR;
+    } finally { await rt.stop(); }
+  };
+  try {
+    assert.equal(await seenByAdapter(), undefined);
+    assert.equal(await seenByAdapter('derived-config'), 'derived-config');
+    process.env.CLAUDE_CONFIG_DIR = 'explicit-config';
+    assert.equal(await seenByAdapter('derived-config'), 'explicit-config');
+  } finally {
+    if (previous === undefined) delete process.env.CLAUDE_CONFIG_DIR; else process.env.CLAUDE_CONFIG_DIR = previous;
   }
 });
 
@@ -295,12 +320,10 @@ test('POSIX cleanup waits for group disappearance after leader exit and SIGKILL'
   assert.equal(rt.process, undefined);
 });
 
-test('POSIX cleanup times out without losing the group and retries', async () => {
+test('POSIX cleanup releases the handle after SIGKILL even while members remain', async () => {
   const rt = new GroupRuntime();
-  await assert.rejects(rt.stop(), /termination timed out/);
-  assert.ok(rt.process);
-  rt.alive = false;
   await rt.stop();
+  assert.ok(rt.signals.includes('SIGKILL'));
   assert.equal(rt.process, undefined);
 });
 
@@ -333,14 +356,71 @@ test('Windows cleanup waits for observed leader exit after forced kill', async (
   assert.equal(rt.process, undefined);
 });
 
-test('Windows cleanup times out if exit is never observed', async () => {
+test('Windows cleanup releases the handle when exit is never observed', async () => {
   class WindowsRuntime extends GroupRuntime { protected override useProcessGroups = false; }
   const rt = new WindowsRuntime();
   rt.process!.exitCode = null;
-  await assert.rejects(rt.stop(), /termination timed out/);
-  assert.ok(rt.process);
-  rt.process!.exitCode = 0;
   await rt.stop();
+  assert.ok(rt.signals.includes('SIGKILL'));
+  assert.equal(rt.process, undefined);
+});
+
+/** 进程组内容由替身提供；非 0 信号只记录，测试从不对真实 pid 发信号。 */
+class MemberRuntime extends AcpRuntime {
+  protected override useProcessGroups = true;
+  protected override terminationGraceMs = 1;
+  protected override terminationTimeoutMs = 10;
+  members: GroupMember[] | undefined = [];
+  signals: Array<NodeJS.Signals | 0> = [];
+  onSignal?: (signal: NodeJS.Signals | 0) => void;
+  constructor(options: RuntimeOptions = {}) {
+    super(process.cwd(), fixture, options);
+    this.process = { pid: 123, exitCode: 0, signalCode: null } as NonNullable<AcpRuntime['process']>;
+  }
+  protected override groupMembers() { return this.members; }
+  protected override signalProcess(child: NonNullable<AcpRuntime['process']>, signal: NodeJS.Signals | 0) {
+    if (signal !== 0) { this.signals.push(signal); this.onSignal?.(signal); return true; }
+    return super.signalProcess(child, 0);
+  }
+}
+
+test('a live member is signalled, and zombies left behind count as gone so no SIGKILL follows', async () => {
+  const rt = new MemberRuntime();
+  rt.members = [{ pid: 1, state: 'S', name: 'claude' }];
+  rt.onSignal = signal => { if (signal === 'SIGTERM') rt.members = [{ pid: 1, state: 'Z', name: 'claude' }]; };
+  await rt.stop();
+  assert.deepEqual(rt.signals, ['SIGTERM']);
+  assert.equal(rt.process, undefined);
+});
+
+test('members still present after SIGKILL do not fail the cleanup and are reported', async () => {
+  const reported: Array<{ pids: number[]; states: string; names: string[] }> = [];
+  const rt = new MemberRuntime({ onLeftover: leftover => reported.push(leftover) });
+  rt.members = [{ pid: 7, state: 'D', name: 'claude' }, { pid: 9, state: 'S', name: 'not a name!' }];
+  await rt.stop();
+  assert.deepEqual(rt.signals, ['SIGTERM', 'SIGKILL']);
+  assert.equal(rt.process, undefined);
+  assert.deepEqual(reported, [{ pids: [7, 9], states: 'DS', names: ['claude'] }]);
+});
+
+test('Linux lists live process-group members from /proc', { skip: process.platform !== 'linux' }, async () => {
+  class Listing extends AcpRuntime { list(pgid: number) { return this.groupMembers(pgid); } }
+  // detached 让子进程自成进程组，组号就是它的 pid。setsid 在子进程里执行，可能晚于 spawn 返回，
+  // 所以限时轮询到它出现在自己的进程组里为止。
+  const child = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 4000)'], { detached: true, stdio: 'ignore' });
+  const exited = new Promise<void>(resolve => child.once('exit', () => resolve()));
+  try {
+    const listing = new Listing(process.cwd(), fixture);
+    let listed = listing.list(child.pid!);
+    for (const end = Date.now() + 5000; !listed?.length && Date.now() < end;) {
+      await new Promise(resolve => setTimeout(resolve, 25));
+      listed = listing.list(child.pid!);
+    }
+    assert.deepEqual(listed?.map(member => member.pid), [child.pid]);
+    assert.match(listed![0]!.name, /^node/);
+    assert.equal(stateAlive(listed![0]!.state), true);
+  } finally { child.kill('SIGKILL'); await exited; }
+  assert.deepEqual(new Listing(process.cwd(), fixture).list(child.pid!), []);
 });
 
 test('failed spawn without a PID clears runtime state', async () => {

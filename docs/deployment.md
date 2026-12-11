@@ -1,6 +1,6 @@
 # 部署指南
 
-Bridge 支持从已发布镜像部署和从源码构建。两种方式都固定使用容器内的 `/data/workspace`，通过 `WORKSPACE_PROJECT` 选择项目；`.env` 的 `WORKSPACE_ROOT` 只用于本地 Node。当前仅支持单实例，不要横向扩容共享数据库或项目；容器无需开放入站端口。部署后的使用、命令和排障见[使用与运维指南](usage.md)。
+Bridge 支持从已发布镜像部署和从源码构建。两种方式都只需挂载一个 `/data` 卷，固定使用其中的 `workspace` 目录，通过 `WORKSPACE_PROJECT` 选择项目。两个 Compose 文件都按名称映射变量、不带默认值，取值来自同目录的 `.env`、shell 环境变量或 Portainer Stack 变量，`.env` 可以不存在；`.env` 的 `WORKSPACE_ROOT` 只用于本地 Node，不会传入容器。当前仅支持单实例，不要横向扩容共享数据库或项目；容器无需开放入站端口。部署后的使用、命令和排障见[使用与运维指南](usage.md)。
 
 ## 部署拓扑
 
@@ -29,10 +29,10 @@ flowchart LR
 下载仓库中的 `compose.image.yaml` 和 `.env.example`，将后者复制为 `.env`。在 `.env` 中取消 `AGENTBRIDGE_IMAGE` 的注释，选择已经成功发布的版本，例如：
 
 ```dotenv
-AGENTBRIDGE_IMAGE=ghcr.io/maxtanforge/agent-bridge:0.4.0
+AGENTBRIDGE_IMAGE=ghcr.io/maxtanforge/agent-bridge:0.6.1
 ```
 
-示例使用已发布的 `0.4.0`。部署其他版本时，以仓库 Releases 和 Packages 中发布成功的版本为准。镜像使用完整版本号，Compose 要求显式设置 `AGENTBRIDGE_IMAGE`。当前构建平台为 `linux/amd64`。发布镜像经过 Cosign 无密钥签名和验签。部署前可按[镜像签名与验证](releases.md#镜像签名与验证)核对身份、版本和 digest。
+示例使用已发布的 `0.6.1`。部署其他版本时，以仓库 Releases 和 Packages 中发布成功的版本为准。镜像自带数据目录默认值，`compose.image.yaml` 依赖它，因此要求 0.6.0 及以后的版本；更早的镜像启动时会报配置无效。镜像使用完整版本号，Compose 要求显式设置 `AGENTBRIDGE_IMAGE`。当前构建平台为 `linux/amd64`。发布镜像经过 Cosign 无密钥签名和验签。部署前可按[镜像签名与验证](releases.md#镜像签名与验证)核对身份、版本和 digest。
 
 从旧版本升级到 `0.4.0` 时，同时检查已有 `.env`：若希望启用新的默认交互，将 `TASK_REPLY_MODE=auto` 改为 `TASK_REPLY_MODE=stream`；保留显式 auto 或 background 就会继续使用对应模式。`TASK_BACKGROUND_NOTICE_MS=5000` 在 stream 下用于无可见回复时的反馈兜底，也决定长任务终态提醒阈值，不会取消或切断 ACP 执行。修改镜像版本和配置后执行下方的 pull/up 命令重建容器，仅 restart 不会应用新的镜像或环境配置。
 
@@ -72,11 +72,11 @@ docker compose up -d
 docker compose logs -f
 ```
 
-上述 `docker compose build` 构建 Bridge 服务；随后示例中的 clone 用于初始化 Agent 将要操作的业务项目，两者是不同的代码目录。更新 Bridge 源码后执行 `docker compose up -d --build`，重新构建并启动。业务项目 clone 只在首次初始化时执行。私有仓库需先配置容器可用的认证。日常通过 Agent 或 `docker compose exec -w /data/workspace/my-repo agentbridge bash` 操作代码；使用默认 `.` 时工作目录改为 `/data/workspace`。本地直接运行 Node 时，`WORKSPACE_ROOT` 仍填写本机已存在的绝对路径。Docker 镜像默认使用 `/data/workspace`。
+上述 `docker compose build` 构建 Bridge 服务；随后示例中的 clone 用于初始化 Agent 将要操作的业务项目，两者是不同的代码目录。更新 Bridge 源码后执行 `docker compose up -d --build`，重新构建并启动。业务项目 clone 只在首次初始化时执行。私有仓库需先配置容器可用的认证。日常通过 Agent 或 `docker compose exec -w /data/workspace/my-repo agentbridge bash` 操作代码；使用默认 `.` 时工作目录改为 `/data/workspace`。本地直接运行 Node 时，`WORKSPACE_ROOT` 仍填写本机已存在的绝对路径。Docker 部署默认使用数据卷内的 `/data/workspace`。
 
 普通重建容器或 `docker compose down` 会保留命名卷；`docker compose down -v` 会删除包括代码在内的持久数据。卷默认跟随 Compose 项目名，部署时保持项目名稳定，避免切换到另一组空卷。备份、迁移和跨主机恢复见[目录、卷与备份](#目录卷与备份)。
 
-直接创建容器时，把命名卷以读写模式挂载到 `/data`，按需提供模型配置。工作区和数据库路径均可省略。默认项目就是工作区根目录，只有要选择已有子项目时才填写 `WORKSPACE_PROJECT`。新版镜像预设 `/data/workspace`、`/data/bridge/agentbridge.db` 和 `/data/claude`，并内置进程回收。若旧容器日志报告 `/app/data` 权限不足，请检查部署配置里是否保留了相对数据库路径。已有数据应先确认实际存放位置。要使用 `/data` 卷中的数据库，在容器配置中将 `DATABASE_PATH` 指向 `/data/bridge/agentbridge.db`，保留原卷并重建容器。使用旧镜像直接部署时，请显式设置 `WORKSPACE_ROOT=/data/workspace` 和 `DATABASE_PATH=/data/bridge/agentbridge.db`，并启用 Docker 的 init 选项。
+直接创建容器时，把命名卷以读写模式挂载到 `/data`，按需提供模型配置，并启用 Docker 的 init 选项。镜像自带 `AGENTBRIDGE_DATA_DIR=/data`，工作区、数据库和 Claude 配置目录都由 Bridge 从它推导并在缺失时创建，不需要再设置路径变量。默认项目就是工作区根目录，只有要选择已有子项目时才填写 `WORKSPACE_PROJECT`。0.6.0 之前的镜像没有这个默认值，启动时会因缺少 `WORKSPACE_ROOT` 报配置无效，不会把数据写到别处。
 
 ## 使用宿主机已有项目目录
 
@@ -101,10 +101,10 @@ services:
 docker compose build
 docker compose run --rm --no-deps agentbridge node dist/index.cjs --check
 docker compose up -d --force-recreate
-docker compose exec agentbridge printenv WORKSPACE_ROOT WORKSPACE_PROJECT
+docker compose exec agentbridge printenv AGENTBRIDGE_DATA_DIR
 ```
 
-最后一条命令在上述配置下应输出 `/data/workspace` 和 `.`。`--check` 验证路径存在及启动配置，不检查写权限。
+最后一条命令应输出 `/data`。工作区、数据库和 Claude 配置目录都由它推导，未设置 `WORKSPACE_PROJECT` 时项目就是数据目录下的 `workspace`。`--check` 验证路径存在及启动配置，不检查写权限。
 
 使用已发布镜像时，将上述每条 Compose 命令改为 `docker compose -f compose.image.yaml -f compose.override.yaml ...`，并将第一条命令的 `build` 改为 `pull`；显式使用 `-f` 时需要同时列出挂载覆盖文件。
 
@@ -112,7 +112,7 @@ docker compose exec agentbridge printenv WORKSPACE_ROOT WORKSPACE_PROJECT
 
 ## Portainer
 
-使用已发布镜像时，可以将 `compose.image.yaml` 粘贴到 Portainer Stack 的 Web editor，在 Stack 环境变量中填写 `AGENTBRIDGE_IMAGE`（完整版本镜像地址）及模型配置，再部署；无需源码构建上下文。复用现有数据时保持原 Stack/Compose 项目名。此配置已做静态检查，Portainer 实际部署仍需在目标环境验证。
+使用已发布镜像时，可以将 `compose.image.yaml` 粘贴到 Portainer Stack 的 Web editor，在 Stack 环境变量中填写 `AGENTBRIDGE_IMAGE`（完整版本镜像地址）及模型配置，再部署；无需源码构建上下文。Compose 文件按名称映射变量，Stack 环境变量的值因此进入容器；Web editor 部署没有 `.env` 文件，变量都写在 Stack 环境变量里。复用现有数据时保持原 Stack/Compose 项目名。此配置已做静态检查，Portainer 实际部署仍需在目标环境验证。
 
 `compose.yaml` 则用于源码构建，不能仅粘贴到 Web editor；需要完整仓库上下文和 Compose build 支持。未验证 Portainer 源码构建路径或 Swarm。
 
@@ -132,7 +132,7 @@ Docker 镜像的数据目录默认以下列方式分工。Compose 使用同一�
 | `/data/claude` | CLAUDE_CONFIG_DIR，agent-data 卷内保存 Claude 配置和历史；不当作项目 cwd |
 | `/data/bridge` | agent-data 卷内保存 SQLite 和飞书扫码绑定文件 |
 
-项目、SQLite 和 Claude 会话目录共享一个 agent-data 持久卷，分别位于 `/data/workspace`、`/data/bridge` 和 `/data/claude`；HOME 下其他文件（如 `.ssh`、`.gitconfig` 和包管理器缓存）目前不持久化。容器不加载宿主机 Claude 配置。重用已有卷时，Docker 继续使用卷内文件的属主和权限。启动时若无法访问状态目录、绑定文件或 SQLite，日志会提供失败阶段、容器内路径和运行用户 UID。
+项目、SQLite 和 Claude 会话目录共享一个 agent-data 持久卷，分别位于 `/data/workspace`、`/data/bridge` 和 `/data/claude`，三者都由 Bridge 从 `AGENTBRIDGE_DATA_DIR` 推导，缺失时在启动阶段创建（`--check` 除外）；HOME 下其他文件（如 `.ssh`、`.gitconfig` 和包管理器缓存）目前不持久化。容器不加载宿主机 Claude 配置。重用已有卷时，Docker 继续使用卷内文件的属主和权限。启动时若无法创建或访问这些目录、绑定文件或 SQLite，日志会提供失败阶段、容器内路径和运行用户 UID。
 
 备份时保存整个 agent-data 卷；Git 推送不包含未提交文件。迁移部署位置时，先确认旧卷名称；若原卷为 `<旧项目名>_agent-data`，所有 Compose 命令均使用 `docker compose -p <旧项目名> ...`，复用原卷。仓库复制不会迁移 Docker 卷，换宿主机时需另行备份、恢复。
 
@@ -144,13 +144,13 @@ Dockerfile 分为基础工具、依赖安装、ncc 构建、生产依赖裁剪�
 
 ## 环境注入与网关
 
-模型、飞书凭证和其他运行参数在运行时注入；完整变量、默认值与校验规则以[配置契约](design.md#配置契约)为准。Compose 不会自动透传未列出的变量，需要额外参数时应在 `environment` 中添加映射。
+模型、飞书凭证和其他运行参数在运行时注入；完整变量、默认值与校验规则以[配置契约](design.md#配置契约)为准。两份 Compose 文件按名称映射变量、不带默认值，取值来自 `.env`、shell 环境变量或 Portainer Stack 变量。默认值只存在于程序里：需要调整哪个变量，就在 `.env`（或 Stack 变量）里写哪一行。曾直接修改 Compose 文件里默认值的部署，请把该变量写进 `.env`。
 
-`ANTHROPIC_BASE_URL` 选填，使用自定义网关时填写 HTTP(S) 基址，路径应止于 API 根目录。地址缺失或为空白时，Claude 使用自身配置和默认路由，可能请求 Anthropic 官方 API。网关地址、主模型、各档位模型映射及子 Agent 模型在 Compose environment 中显式注入；认证变量同样通过 environment 显式注入，Agent 所需变量再由 runtime 白名单传递。
+`ANTHROPIC_BASE_URL` 选填，使用自定义网关时填写 HTTP(S) 基址，路径应止于 API 根目录。地址缺失或为空白时，Claude 使用自身配置和默认路由，可能请求 Anthropic 官方 API。网关地址、主模型、各档位模型映射及子 Agent 模型都在 `.env` 中设置；认证变量同理，Agent 所需变量再由 runtime 白名单传递。
 
 认证按网关要求选 `ANTHROPIC_API_KEY`（x-api-key）或 `ANTHROPIC_AUTH_TOKEN`（Bearer），未用的变量留空或删除。`ANTHROPIC_MODEL` 配置主模型；需要时设置 `ANTHROPIC_DEFAULT_SONNET_MODEL`、`ANTHROPIC_DEFAULT_OPUS_MODEL`、`ANTHROPIC_DEFAULT_HAIKU_MODEL` 和 `CLAUDE_CODE_SUBAGENT_MODEL` 为网关支持的模型 ID，避免子任务或别名回落到不可用模型。模型别名没有 Bridge 内置映射，不能假定填写主模型会同时覆盖其他模型用途。详见 [Claude 网关配置](https://code.claude.com/docs/en/llm-gateway-connect) 和 [模型配置](https://code.claude.com/docs/en/model-config)。
 
-网关使用自签或私有 CA 证书时，两个 Compose 已映射 `NODE_EXTRA_CA_CERTS`、`SSL_CERT_FILE`、`SSL_CERT_DIR`：先把 CA 文件放入 agent-data 卷（或通过 override 挂载），再设置为容器内路径，空白值等同未设置。
+网关使用自签或私有 CA 证书时，在 `.env` 中设置 `NODE_EXTRA_CA_CERTS`、`SSL_CERT_FILE`、`SSL_CERT_DIR`：先把 CA 文件放入 agent-data 卷（或通过 override 挂载），再设置为容器内路径，空白值等同未设置。
 
 修改运行时变量后，源码部署执行 `docker compose up -d --force-recreate`，镜像部署执行 `docker compose -f compose.image.yaml up -d --force-recreate`；使用 override 时保留相同的 `-f` 参数，Portainer 则更新 Stack。`docker compose restart` 不会重新注入环境变量。
 

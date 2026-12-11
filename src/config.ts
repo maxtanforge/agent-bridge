@@ -22,10 +22,15 @@ function applyPathDefaults(input: unknown) {
     WORKSPACE_ROOT: pathOrDefault(env.WORKSPACE_ROOT, volume && join(volume, 'workspace')),
     WORKSPACE_PROJECT: pathOrDefault(env.WORKSPACE_PROJECT),
     DATABASE_PATH: pathOrDefault(env.DATABASE_PATH, volume && join(volume, 'bridge', 'agentbridge.db')),
+    // Bridge 把 Claude 的配置目录放进数据卷并传给 Agent，部署者不必再单独设置。
+    CLAUDE_CONFIG_DIR: pathOrDefault(env.CLAUDE_CONFIG_DIR, volume && join(volume, 'claude')),
   };
 }
 
-const fields = z.object({
+/** 未经 preprocess 的配置字段；文档和示例环境的一致性检查读取它。 */
+export const configFields = z.object({
+  // 镜像提供的数据卷根目录：设置后工作区、数据库和 Claude 配置目录都从它推导。本地 Node 不设置。
+  AGENTBRIDGE_DATA_DIR: z.preprocess(value => typeof value === 'string' && !value.trim() ? undefined : value, z.string().min(1).optional()),
   FEISHU_APP_ID: feishuAppIdSchema, FEISHU_APP_SECRET: z.string().min(1), FEISHU_BOT_OPEN_ID: z.string().min(1),
   // 仅作为首次扫码创建的名称建议；已有绑定不会因配置变化被重命名或重建。
   FEISHU_APP_NAME: z.string().trim().transform(name => name || DefaultFeishuAppName).default(DefaultFeishuAppName),
@@ -50,9 +55,11 @@ const fields = z.object({
   QUEUE_PER_SESSION_LIMIT: z.coerce.number().int().min(1).max(TaskLimits.MaxQueuedTasks).default(TaskLimits.MaxQueuedTasksPerSession),
   // 长连接停留在重连中超过该时长则主动退出，交给部署环境重启。
   FEISHU_DISCONNECT_LIMIT_MS: z.coerce.number().int().min(60000).max(60 * 60 * 1000).default(600000),
+  // 显式设置时优先于数据目录下的推导值；由 runtime 白名单传给 Agent。
+  CLAUDE_CONFIG_DIR: z.string().min(1).optional(),
 });
 
-export const configSchema = z.preprocess(applyPathDefaults, fields);
+export const configSchema = z.preprocess(applyPathDefaults, configFields);
 
 /** 绑定解析前可校验的子集；飞书应用字段与使用者白名单来自扫码绑定或手动配置。 */
-export const baseConfigSchema = z.preprocess(applyPathDefaults, fields.omit({ FEISHU_APP_ID: true, FEISHU_APP_SECRET: true, FEISHU_BOT_OPEN_ID: true, ALLOWED_USERS: true }));
+export const baseConfigSchema = z.preprocess(applyPathDefaults, configFields.omit({ FEISHU_APP_ID: true, FEISHU_APP_SECRET: true, FEISHU_BOT_OPEN_ID: true, ALLOWED_USERS: true }));

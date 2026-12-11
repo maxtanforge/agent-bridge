@@ -121,4 +121,54 @@ test('terminal connection failure after readiness shuts down the application wit
   assert.match(run.stdout, /AgentBridge started/); assert.match(run.stdout, /AgentBridge stopped/);
   assert.equal(existsSync(join(data, 'workspace')), true);
   assert.equal(existsSync(join(data, 'bridge', 'agentbridge.db')), true);
+  // 数据卷里的 Claude 配置目录由 Bridge 创建，空挂载盖住镜像里的目录时也能启动
+  assert.equal(existsSync(join(data, 'claude')), true);
+});
+
+test('--check derives every path from the data directory and creates nothing', () => {
+  const data = mkdtempSync(join(tmpdir(), 'bridge-startup-'));
+  mkdirSync(join(data, 'workspace'));
+  const run = spawnSync(process.execPath, [fileURLToPath(new URL('../src/main.ts', import.meta.url)), '--check'], {
+    env: { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, AGENTBRIDGE_DATA_DIR: data },
+    encoding: 'utf8', timeout: 45000,
+  });
+  assert.equal(run.status, 0, run.error?.message ?? run.stderr + run.stdout);
+  assert.match(run.stdout, /Configuration and runtime dependency check passed/);
+  assert.equal(existsSync(join(data, 'claude')), false);
+  assert.equal(existsSync(join(data, 'bridge')), false);
+  assert.equal(existsSync(join(data, 'feishu-binding.json')), false);
+});
+
+test('startup names a Claude config directory it cannot create', () => {
+  const data = mkdtempSync(join(tmpdir(), 'bridge-startup-'));
+  const claude = join(data, 'claude');
+  const feishu = new URL('../src/feishu.ts', import.meta.url).href;
+  const main = new URL('../src/main.ts', import.meta.url).href;
+  const source = `import fs from 'node:fs';
+    import { syncBuiltinESMExports } from 'node:module';
+    import { Feishu } from ${JSON.stringify(feishu)};
+    Feishu.prototype.start = async function (_handle, options) {
+      setImmediate(() => options.onFatal());
+    };
+    const mkdir = fs.mkdirSync;
+    fs.mkdirSync = function (path, ...options) {
+      if (path === ${JSON.stringify(claude)}) {
+        throw Object.assign(new Error('fixture-sensitive-fs-error'), {code:'EACCES'});
+      }
+      return mkdir.call(this,path,...options);
+    };
+    syncBuiltinESMExports();
+    await import(${JSON.stringify(main)});`;
+  const run = spawnSync(process.execPath, ['--input-type=module', '-e', source], {
+    env: { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, AGENTBRIDGE_DATA_DIR: data,
+      ANTHROPIC_BASE_URL: 'https://gateway.example.invalid',
+      FEISHU_APP_ID: 'cli_0123456789abcdef', FEISHU_APP_SECRET: 'fixture', FEISHU_BOT_OPEN_ID: 'bot', ALLOWED_USERS: 'u' },
+    encoding: 'utf8', timeout: 15000,
+  });
+  const output = run.stdout + run.stderr;
+  assert.equal(run.status, 1, run.error?.message ?? output);
+  assert.match(output, /"stage":"claude-config-directory"/);
+  assert.match(output, /"errorCode":"EACCES"/);
+  assert.doesNotMatch(output, /fixture-sensitive-fs-error/);
+  assert.equal(existsSync(join(data, 'feishu-binding.json')), false);
 });

@@ -36,13 +36,12 @@ RUN chmod 0755 /etc/claude-code /etc/claude-code/managed-settings.d \
     && chmod 0644 /etc/claude-code/managed-settings.d/10-agentbridge-attribution.json
 RUN mkdir -p /data/bridge /data/workspace /data/claude \
     && chown -R node:node /data
-ENV NODE_ENV=production HOME=/home/node AGENTBRIDGE_DATA_DIR=/data \
-    WORKSPACE_ROOT=/data/workspace DATABASE_PATH=/data/bridge/agentbridge.db \
-    CLAUDE_CONFIG_DIR=/data/claude
+ENV NODE_ENV=production HOME=/home/node AGENTBRIDGE_DATA_DIR=/data
 USER node
 
 RUN node --version && pnpm --version && git --version && ssh -V && rg --version \
     && test -w /data/bridge && test -w /data/workspace && test -w /data/claude
-RUN --network=none WORKSPACE_ROOT= WORKSPACE_PROJECT= DATABASE_PATH= node dist/index.cjs --check
+# 工作区、数据库和 Claude 配置目录都由 Bridge 从数据目录推导；镜像不再逐个预设。
+RUN --network=none node dist/index.cjs --check
 ENTRYPOINT ["/usr/bin/tini", "-s", "--"]
 CMD ["node", "dist/index.cjs"]

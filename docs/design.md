@@ -198,7 +198,7 @@ flowchart TD
 4. 每项任务建立运行时并 initialize；同一任务内的连续 prompt 使用同一连接。服务启动后在后台预热一次 Adapter 连接（完成 initialize、不建会话），首个任务直接复用；预热连接闲置十分钟自动回收，预热失败只记录日志，首个任务按需冷启动。协议版本保持 ACP v1，跨任务通过持久化 session ID 恢复上下文。
 5. 有会话映射时优先协商 session/resume，其次 loadSession；协商支持 session/status 时先确认转录仍在，确证不存在则解除绑定并提示重新发送（SessionMissingError），不调用 session/new。其余恢复失败抛出 SessionRestoreError，保留映射及本条未执行文字，不调用 session/new 静默替换上下文。
 6. 建立权限模式后保存会话 ID，再发送 prompt。当前任务的补充缓冲最多 20 条，按顺序处理；已确认未注入的 promptRequired 输入及原生命令在同一会话进入后续 prompt，继续占有当前工作区锁且不重置总时限。未知投递结果不重发。
-7. 收到 end_turn 后，如果本轮有已跟踪的 Claude 后台任务，继续消费事件直到后台终态和会话空闲；后台工作在空闲后静默结束时，5 秒宽限内没有后续汇总即按已收到的终态收敛。成功标记 completed；取消响应标记 cancelled，后台任务失败或停止、达到执行或输出限制、模型拒绝、未知结束原因及执行异常标记 failed；Adapter 以 end_turn 附带 AIR 结构化失败时，按失败类别（登录状态异常、用量限制、上下文耗尽等）呈现原始说明。非正常结束保留部分输出并附原因，供 /result 取回。所有终态均等待运行进程清理。清理失败时停止接受新消息，并保留运行进程句柄以便再次清理。
+7. 收到 end_turn 后，如果本轮有已跟踪的 Claude 后台任务，继续消费事件直到后台终态和会话空闲；后台工作在空闲后静默结束时，5 秒宽限内没有后续汇总即按已收到的终态收敛。成功标记 completed；取消响应标记 cancelled，后台任务失败或停止、达到执行或输出限制、模型拒绝、未知结束原因及执行异常标记 failed；Adapter 以 end_turn 附带 AIR 结构化失败时，按失败类别（登录状态异常、用量限制、上下文耗尽等）呈现原始说明。非正常结束保留部分输出并附原因，供 /result 取回。所有终态均等待运行进程清理。无法向运行进程发信号时停止接受新消息，并保留进程句柄以便再次清理；SIGKILL 已发出后的残留只记录，不阻塞工作区交接。
 8. 执行结束后，先清理 Adapter；随后在同一事务中保存终态与最终文本，刷新会话时间并释放工作区。同步将队首 queued 改为 running 并设置 active，保持 FIFO。入队回执与执行并行，最终回复等待本任务的回执及在途进度消息。不同任务的飞书回复可并行投递。队列启动落库或进程清理失败时停止调度并中断剩余队列。Bridge 通知入口停止服务并以非零状态退出，由部署环境重启实例。
 
 所有任务结束时先关闭 Adapter 再交接工作区。运行时订阅 Claude 后台任务及空闲事件，等待本轮后台工作和后续汇总结束后再清理。跨任务使用独立进程，隔离迟到事件并约束执行时限。若协商支持 session/close，先有界请求关闭再终止进程；未纳入 Claude 跟踪的进程可能随之终止。全局闲置满 SESSION_IDLE_TIMEOUT_MS 的清理保留为兜底，新任务等待已开始的闲置清理完成。stdout 用于 ACP，stderr 消费但不写业务日志。普通启动协议请求上限三十秒。
@@ -244,7 +244,7 @@ new/resume/load 均传入 _meta.claudeCode.options.allowDangerouslySkipPermissio
 
 stop/open 等待同一轮清理 Promise；空 stop 不缓存结果，清理结束或失败后重置 Promise。只有清理成功才清空进程句柄，防止失败后无法再次终止旧进程。
 
-POSIX 启动独立进程组：先 SIGTERM，最多等待 1.5 秒；仍存活则 SIGKILL，再最多等待 1.5 秒确认整个组不存在。组长退出不代表进程组消失。信号操作仅忽略 ESRCH，其他错误传播；存活超时抛错。Windows 使用相同的有界等待确认 Adapter 主进程退出，但不保证其工具子进程被终止。
+先关闭 Adapter 的标准输入，最多等待 2.5 秒：stdin EOF 让 Adapter 正常退出；session/close 已结束 CLI 的输入。Adapter 存活期间 SDK 在 EOF 后先等 2 秒才向 CLI 发信号，这段时间只等待、不抢先向整个进程组发信号；Adapter 退出时，SDK 的退出钩子会向仍在运行的 CLI 发 SIGTERM。POSIX 启动独立进程组，存活以进程组内是否还有会运行的成员为准：Linux 读取 /proc，僵尸和已退出的进程不算存活，结果因此不依赖 PID 1 何时回收；其它 POSIX 回退到 kill(-pgid, 0)。组长退出不代表进程组消失。组仍存活时发送 SIGTERM，最多等待 1.5 秒；仍存活则 SIGKILL，再最多等待 1.5 秒。信号操作仅忽略 ESRCH，其他错误传播并停止服务。SIGKILL 发出后仍有成员的视为清理完成：它们已收到致命信号，不会再执行代码，Bridge 以 runtime-cleanup 阶段记录其 pid、状态和进程名。Windows 使用相同的有界等待确认 Adapter 主进程退出，但不保证其工具子进程被终止。
 
 收到 SIGINT/SIGTERM 后先关闭飞书长连接，再取消任务、停止 Adapter、等待任务收尾并关闭数据库。执行完成与消息投递完成分别等待，避免取消流程等待自己的最终发送。系统没有独立的全局停机截止定时器；compose 的 stop_grace_period 为 45 秒。
 
@@ -272,39 +272,41 @@ CardKit 创建或正文更新失败，或卡片引用发送被 API 明确永久�
 
 ## 配置契约
 
-配置来源为进程环境；开发/启动脚本支持加载本地 .env，Docker Compose 通过 environment 显式映射注入，插值来源可为 shell、可选的 .env 或 Portainer Stack 环境变量，不依赖 env_file。ANTHROPIC_BASE_URL 选填，非空时校验 HTTP(S) URL。Runtime 将空白网关地址从子进程环境中移除。其余模型变量经白名单透传，凭证和模型是否可用由实际请求验证。
+配置来源为进程环境；开发/启动脚本支持加载本地 .env。Docker Compose 在 environment 中逐项映射可传入的变量，只写名称、不带默认值，取值来源为 shell、项目目录的 .env 或 Portainer Stack 变量；未设置的变量不进入容器，由程序默认值生效，因此默认值只存在于配置 schema，Compose 文件和 .env.example 不再重复它们。`AGENTBRIDGE_DATA_DIR`、`WORKSPACE_ROOT`、`DATABASE_PATH`、`CLAUDE_CONFIG_DIR` 不经 Compose 传入：镜像自带数据目录，其余路径由 Bridge 推导，`.env` 里为本地 Node 设置的路径不会影响容器。`TZ` 和 npm 源在镜像中同样有预设，这两项在 Compose 中保留相同的默认值。设置 AGENTBRIDGE_DATA_DIR 后，工作区、数据库和 Claude 配置目录都从它推导。ANTHROPIC_BASE_URL 选填，非空时校验 HTTP(S) URL。Runtime 将空白网关地址从子进程环境中移除。其余模型变量经白名单透传，凭证和模型是否可用由实际请求验证。
 
 | 变量 | 默认值/要求 |
 |---|---|
-| FEISHU_APP_ID / FEISHU_APP_SECRET / FEISHU_BOT_OPEN_ID | 默认不填写，首次扫码后保存；手动模式三项必须同时提供，App ID 为 `cli_` 后接 16 位十六进制字符；Compose 显式映射，空白保持扫码模式 |
-| FEISHU_APP_NAME | 首次扫码创建的预设名称，默认 AgentBridge；去除首尾空白，空值使用默认值；Compose 显式映射，不修改已有应用 |
+| FEISHU_APP_ID / FEISHU_APP_SECRET / FEISHU_BOT_OPEN_ID | 默认不填写，首次扫码后保存；手动模式三项必须同时提供，App ID 为 `cli_` 后接 16 位十六进制字符；空白保持扫码模式 |
+| FEISHU_APP_NAME | 首次扫码创建的预设名称，默认 AgentBridge；去除首尾空白，空值使用默认值；不修改已有应用 |
 | FEISHU_SELECT_EXISTING_APP | 接受 true/false，默认 true。首次扫码可选择已有应用并增量授权，设为 false 时仅允许新建 |
-| ALLOWED_USERS | 逗号分隔 open_id；自动模式默认扫码者，手动模式必须至少一个；Compose 显式映射 |
-| ADMIN_USERS | 默认空列表，两份 Compose 显式透传；管理员也需在 ALLOWED_USERS 中 |
-| WORKSPACE_ROOT | 本地 Node 必填，取消 .env.example 中的注释并设置已存在的绝对目录；相对路径由 Bridge 进程 cwd 解析。Docker 镜像默认 /data/workspace |
-| WORKSPACE_PROJECT | 默认 .，解析后的目录必须存在且位于 WORKSPACE_ROOT 内；Compose 从部署环境读取，用于选择 /data/workspace 内的项目 |
-| DATABASE_PATH | 本地默认 data/agentbridge.db，Docker 镜像默认 /data/bridge/agentbridge.db |
-| DATA_RETENTION_MS | 默认 2592000000（30 天）；范围 86400000–31536000000；启动时清理更早的去重、任务、结果、会话历史与会话绑定行；Compose 显式映射 |
-| TASK_TIMEOUT_MS | 默认 7,200,000（2 小时）；范围 1,000–86,400,000；Compose 显式映射，可通过部署环境覆盖 |
+| ALLOWED_USERS | 逗号分隔 open_id；自动模式默认扫码者，手动模式必须至少一个 |
+| ADMIN_USERS | 默认空列表；管理员也需在 ALLOWED_USERS 中 |
+| AGENTBRIDGE_DATA_DIR | 镜像提供的数据卷根目录，Docker 默认 /data；设置后 WORKSPACE_ROOT、DATABASE_PATH、CLAUDE_CONFIG_DIR 从它推导，显式设置的值优先；本地 Node 不设置 |
+| WORKSPACE_ROOT | 本地 Node 必填，取消 .env.example 中的注释并设置已存在的绝对目录；相对路径由 Bridge 进程 cwd 解析。Docker 由数据目录推导为 /data/workspace |
+| WORKSPACE_PROJECT | 默认 .，解析后的目录必须存在且位于 WORKSPACE_ROOT 内；用于选择 /data/workspace 内的项目 |
+| DATABASE_PATH | 本地默认 data/agentbridge.db，Docker 由数据目录推导为 /data/bridge/agentbridge.db |
+| DATA_RETENTION_MS | 默认 2592000000（30 天）；范围 86400000–31536000000；启动时清理更早的去重、任务、结果、会话历史与会话绑定行 |
+| TASK_TIMEOUT_MS | 默认 7,200,000（2 小时）；范围 1,000–86,400,000；可通过环境变量覆盖 |
 | TASK_REPLY_MODE | 默认 stream：短暂 Typing、ACP 活动与正文流式卡片；auto 兼容短任务直接返回、长任务通知一次；background 始终先回执 |
-| TASK_BACKGROUND_NOTICE_MS | stream 可见反馈兜底和终态提醒阈值 / auto 通知延迟，默认 5000；可设 10000，范围 1000–60000；从实际执行开始计时，Compose 显式映射 |
-| SESSION_IDLE_TIMEOUT_MS | 默认 14400000（4 小时）；范围 60000–604800000；全局空闲资源清理兜底，ACP v1 任务结束即回收进程，保留会话绑定，Compose 显式映射 |
-| CLAUDE_RUNTIME_CONFIG | 可选 JSON 文件路径，支持 mcpServers/maxTurns/maxBudgetUsd；相对工作区解析，Compose 显式映射；不回显凭据 |
-| CANCEL_GRACE_MS | 默认 5,000；范围 100–30,000；两份 Compose 显式透传 |
-| QUEUE_PER_SESSION_LIMIT | 单会话等待队列上限，默认 5；范围 1–20；超出时本条不接收且消费去重键；两份 Compose 显式映射 |
-| FEISHU_DISCONNECT_LIMIT_MS | 飞书长连接停留在重连中的上限，默认 600000（10 分钟）；范围 60000–3600000；超过后服务主动退出交给部署环境重启；两份 Compose 显式映射 |
+| TASK_BACKGROUND_NOTICE_MS | stream 可见反馈兜底和终态提醒阈值 / auto 通知延迟，默认 5000；可设 10000，范围 1000–60000；从实际执行开始计时 |
+| SESSION_IDLE_TIMEOUT_MS | 默认 14400000（4 小时）；范围 60000–604800000；全局空闲资源清理兜底，ACP v1 任务结束即回收进程，保留会话绑定 |
+| CLAUDE_RUNTIME_CONFIG | 可选 JSON 文件路径，支持 mcpServers/maxTurns/maxBudgetUsd；相对工作区解析；不回显凭据 |
+| CANCEL_GRACE_MS | 默认 5,000；范围 100–30,000 |
+| QUEUE_PER_SESSION_LIMIT | 单会话等待队列上限，默认 5；范围 1–20；超出时本条不接收且消费去重键 |
+| FEISHU_DISCONNECT_LIMIT_MS | 飞书长连接停留在重连中的上限，默认 600000（10 分钟）；范围 60000–3600000；超过后服务主动退出交给部署环境重启 |
 | ANTHROPIC_BASE_URL | 选填 HTTP(S) 网关基址。缺失或为空白时交由 Claude 解析路由，非空但格式错误时拒绝启动 |
 | ANTHROPIC_AUTH_TOKEN / ANTHROPIC_API_KEY | Bridge 不校验是否设置；按网关选择 Bearer 或 x-api-key 凭证 |
 | ANTHROPIC_MODEL | Bridge 不校验是否设置；部署时填写网关可用的主模型 ID |
 | ANTHROPIC_DEFAULT_SONNET_MODEL / ANTHROPIC_DEFAULT_OPUS_MODEL / ANTHROPIC_DEFAULT_HAIKU_MODEL | 可选模型别名映射；仅主模型变量不能保证所有子任务使用同一模型 |
 | ANTHROPIC_DEFAULT_FABLE_MODEL | 使用 fable 别名时可配置的模型映射；需网关提供相应模型 |
 | 其他 ANTHROPIC_* | 按前缀透传，具体支持情况由 Adapter/Claude SDK 决定，Bridge 不逐项校验 |
-| NODE_EXTRA_CA_CERTS / SSL_CERT_FILE / SSL_CERT_DIR | 可选的自签网关 CA 证书路径，白名单透传给 Agent 子进程；空白等同未设置；Compose 显式映射，路径须为容器内路径 |
+| NODE_EXTRA_CA_CERTS / SSL_CERT_FILE / SSL_CERT_DIR | 可选的自签网关 CA 证书路径，白名单透传给 Agent 子进程；空白等同未设置；路径须为容器内路径 |
 | APPDATA / LOCALAPPDATA / SYSTEMDRIVE | Windows 本地开发工具链所需，存在时白名单透传；Linux 容器内通常不存在 |
-| CLAUDE_CONFIG_DIR | 本地可选，Docker 镜像默认 /data/claude |
+| CLAUDE_CONFIG_DIR | 可选。设置数据目录时默认为数据目录下的 claude，由 Bridge 在启动时创建、校验可写并传给 Agent；显式设置的值优先 |
 | CLAUDE_CODE_SUBAGENT_MODEL | 可选，透传子 Agent 默认模型 |
 | NPM_REGISTRY | Compose 同时用于构建参数和运行环境的 npm/pnpm 源，默认 npmmirror |
 | BASE_IMAGE / DEBIAN_MIRROR | 仅构建参数；Compose 从部署环境读取并传给 Dockerfile，也可通过 docker build --build-arg 传入 |
+| AGENTBRIDGE_IMAGE | 仅 compose.image.yaml 需要：已发布镜像的完整地址。镜像须自带数据目录默认值，即 0.6.0 及以后的版本 |
 
 Agent 子进程仅获得运行所需的系统路径、临时目录、HOME/USERPROFILE、Windows 的 APPDATA/LOCALAPPDATA/SYSTEMDRIVE、自定义 CA 的 NODE_EXTRA_CA_CERTS/SSL_CERT_FILE/SSL_CERT_DIR、大小写代理变量、LANG/LANGUAGE/LC_*/TZ、ANTHROPIC_*、CLAUDE_CONFIG_DIR、CLAUDE_CODE_SUBAGENT_MODEL 和 npm_config_registry（变量名大小写均可）；不透传飞书密钥、NPM_TOKEN 或其他云凭证。当前使用 Anthropic 兼容端点，不支持通过进程环境启用 Bedrock/Vertex/Foundry。此处只约束环境变量，不是操作系统隔离：项目 cwd、白名单和同容器非 root 均不能阻止 Agent 访问其他可读文件。所有白名单用户必须被授权访问固定项目。
 
@@ -322,7 +324,7 @@ Agent 子进程仅获得运行所需的系统路径、临时目录、HOME/USERPR
 
 [Dockerfile](../Dockerfile) 定义默认基础镜像，BASE_IMAGE 可替换为兼容的 Debian bookworm 内部镜像。分 base、dependencies、build、production-dependencies、runtime 五阶段；runtime 包含 dist 及外部 Adapter 生产依赖，以 node 用户运行，不包含 Bridge 源码、TypeScript、ncc。镜像保留 Debian/glibc，不直接使用 Alpine Node 镜像；Claude 使用 SDK 的平台二进制，不另装全局 CLI。镜像内预装工具、镜像源和构建参数的清单见[部署指南](deployment.md#镜像内容与构建参数)。
 
-[compose.yaml](../compose.yaml) 启用 init、unless-stopped、no-new-privileges 并删除 capabilities，不开放入站端口。单个 agent-data 命名卷挂载到 /data，下分 workspace（代码）、bridge（SQLite 和飞书绑定）、claude（Claude 配置与历史）三个目录；不绑定宿主机代码目录时，项目在容器内 clone 或创建。Docker 镜像预设 WORKSPACE_ROOT=/data/workspace、DATABASE_PATH=/data/bridge/agentbridge.db、HOME=/home/node、CLAUDE_CONFIG_DIR=/data/claude，并用 Tini 回收子进程。WORKSPACE_PROJECT 从部署环境读取，默认 .，最终 Agent cwd 与 ACP new/load cwd 均为 /data/workspace 下选中的绝对真实路径，Bridge 自身 cwd 保持 /app。Compose 显式映射模型、认证和超时变量，未列出的变量需额外添加 environment 映射；Agent 所需变量再经 runtime 白名单传递，不烘焙入镜像。运行时变量变更需要重建容器，详见[部署指南](deployment.md#环境注入与网关)。只部署一个实例，不支持多个实例共享工作区或数据库。
+[compose.yaml](../compose.yaml) 启用 init、unless-stopped、no-new-privileges 并删除 capabilities，不开放入站端口。单个 agent-data 命名卷挂载到 /data，下分 workspace（代码）、bridge（SQLite 和飞书绑定）、claude（Claude 配置与历史）三个目录；不绑定宿主机代码目录时，项目在容器内 clone 或创建。Docker 镜像预设 AGENTBRIDGE_DATA_DIR=/data、HOME=/home/node、TZ 和 npm 源，不再逐个预设路径变量；工作区、数据库和 Claude 配置目录由 Bridge 推导，并用 Tini 回收子进程。WORKSPACE_PROJECT 默认 .，最终 Agent cwd 与 ACP new/load cwd 均为 /data/workspace 下选中的绝对真实路径，Bridge 自身 cwd 保持 /app。Compose 逐项映射可传入的变量，只写名称、不带默认值，未设置时由程序默认值生效；Agent 所需变量再经 runtime 白名单传递，不烘焙入镜像。运行时变量变更需要重建容器，详见[部署指南](deployment.md#环境注入与网关)。只部署一个实例，不支持多个实例共享工作区或数据库。
 
 ## 验证依据与验收边界
 
@@ -343,14 +345,15 @@ Agent 子进程仅获得运行所需的系统路径、临时目录、HOME/USERPR
 | 结束原因、部分输出和失败清理后继续队列 | [stop-reason.test.ts](../test/stop-reason.test.ts) |
 | package、标签、manifest 和 changelog 一致性 | [release.test.ts](../test/release.test.ts) |
 | 一小时无输出、两小时取消、状态查询权限与执行阶段 | [long-task.test.ts](../test/long-task.test.ts)，使用虚拟时间和 Runtime 替身，非真实一小时模型调用 |
-| stdio、模式建立、环境隔离与清理 | [runtime.test.ts](../test/runtime.test.ts) 及本地 Agent 夹具 |
+| stdio、模式建立、环境隔离与清理 | [runtime.test.ts](../test/runtime.test.ts) 及本地 Agent 夹具；[proc.test.ts](../test/proc.test.ts) 覆盖 /proc 解析，其中真实格式一条只在 Linux 上执行 |
 | 飞书输入、单卡更新、Typing、分片、HTTP 信号与错误分类 | [feishu.test.ts](../test/feishu.test.ts) |
 | CardKit 生命周期、降级、长文续发去重与 Markdown 代码围栏 | [feishu-replies.test.ts](../test/feishu-replies.test.ts)，含模拟一小时后远端拒绝流式更新的最终回传 |
 | 日志脱敏和有界等待 | [diagnostics.test.ts](../test/diagnostics.test.ts)、[timeout.test.ts](../test/timeout.test.ts) |
 | 安装的真实 Adapter 协商 | [adapter.test.ts](../test/adapter.test.ts)，不调用模型 |
 | 真实 Adapter 会话生命周期与 Bridge 依赖的能力字段 | [adapter-contract.test.ts](../test/adapter-contract.test.ts)，不调用模型；每日定时任务在最新版 Adapter/SDK 上重跑全量测试以暴露上游漂移 |
+| 真实 Adapter 一轮对话后经 stop() 自行退出，无需信号 | [adapter-lifecycle.test.ts](../test/adapter-lifecycle.test.ts)，只模拟模型端点 |
 | 实际产物启动、模块加载、配置和 Adapter 路径 | [smoke.mjs](../scripts/smoke.mjs)，不连接外部服务 |
 
-本地验证命令为 pnpm typecheck、pnpm test、pnpm build、pnpm test:bundle。上述命令已在 Windows 上验证，测试覆盖上述行为；workflow 通过 actionlint 静态检查。Linux 清理分支由受控进程组替身验证，实时验证结果以当前提交的 CI 为准。
+本地验证命令为 pnpm typecheck、pnpm test、pnpm build、pnpm test:bundle。上述命令已在 Windows 上验证，测试覆盖上述行为；workflow 通过 actionlint 静态检查。进程组分支由受控替身验证，真实 Adapter 的退出路径由 CI 的 Linux 执行 [adapter-lifecycle.test.ts](../test/adapter-lifecycle.test.ts)；实时验证结果以当前提交的 CI 为准。
 
 `v0.4.0` 的 Docker 构建、GHCR 推送、Cosign 签名和验签已通过[发布流水线](https://github.com/maxtanforge/agent-bridge/actions/runs/43835813215)。真实飞书扫码注册、收发及卡片展示、模型工具执行与权限设置组合、真实历史会话恢复、代理连通性、Linux 真实进程树清理和目标环境容器运行仍需部署验收。扫码注册测试使用模拟授权响应和传输，不创建真实应用。自动测试及镜像发布成功不代表生产验收完成。

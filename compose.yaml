@@ -8,46 +8,45 @@ services:
         BASE_IMAGE: ${BASE_IMAGE:-node:26.13.0-bookworm-slim}
         NPM_REGISTRY: ${NPM_REGISTRY:-https://registry.npmmirror.com}
         DEBIAN_MIRROR: ${DEBIAN_MIRROR:-http://mirrors.aliyun.com}
-    init: true
-    restart: unless-stopped
+    # Settings a deployer may change. A key with no value is taken from the shell, from .env or from
+    # the Portainer stack variables; when it is not set, the application default applies. Defaults
+    # therefore live in the application only. The image carries the data directory, so the paths
+    # derived from it (WORKSPACE_ROOT, DATABASE_PATH, CLAUDE_CONFIG_DIR) are deliberately not listed.
+    # TZ and npm_config_registry also come from the image and keep that default here.
     environment:
-      FEISHU_APP_NAME: ${FEISHU_APP_NAME:-AgentBridge}
-      # Direct binding for an existing published app; leave all blank for QR-code registration.
-      # Any non-blank app field requires the other two plus ALLOWED_USERS.
-      FEISHU_APP_ID: ${FEISHU_APP_ID:-}
-      FEISHU_APP_SECRET: ${FEISHU_APP_SECRET:-}
-      FEISHU_BOT_OPEN_ID: ${FEISHU_BOT_OPEN_ID:-}
-      # Also accepted in QR mode: overrides the scanning user as the allowed user.
-      ALLOWED_USERS: ${ALLOWED_USERS:-}
-      ADMIN_USERS: ${ADMIN_USERS:-}
-      FEISHU_SELECT_EXISTING_APP: ${FEISHU_SELECT_EXISTING_APP:-true}
-      WORKSPACE_PROJECT: ${WORKSPACE_PROJECT:-.}
-      TASK_TIMEOUT_MS: ${TASK_TIMEOUT_MS:-7200000}
-      CANCEL_GRACE_MS: ${CANCEL_GRACE_MS:-5000}
-      TASK_REPLY_MODE: ${TASK_REPLY_MODE:-stream}
-      TASK_BACKGROUND_NOTICE_MS: ${TASK_BACKGROUND_NOTICE_MS:-5000}
-      SESSION_IDLE_TIMEOUT_MS: ${SESSION_IDLE_TIMEOUT_MS:-14400000}
-      QUEUE_PER_SESSION_LIMIT: ${QUEUE_PER_SESSION_LIMIT:-5}
-      FEISHU_DISCONNECT_LIMIT_MS: ${FEISHU_DISCONNECT_LIMIT_MS:-600000}
-      # Startup cleanup of expired dedup/task/result/history rows.
-      DATA_RETENTION_MS: ${DATA_RETENTION_MS:-2592000000}
-      CLAUDE_RUNTIME_CONFIG: ${CLAUDE_RUNTIME_CONFIG:-}
+      ANTHROPIC_BASE_URL:
+      ANTHROPIC_AUTH_TOKEN:
+      ANTHROPIC_API_KEY:
+      ANTHROPIC_MODEL:
+      ANTHROPIC_DEFAULT_SONNET_MODEL:
+      ANTHROPIC_DEFAULT_OPUS_MODEL:
+      ANTHROPIC_DEFAULT_HAIKU_MODEL:
+      ANTHROPIC_DEFAULT_FABLE_MODEL:
+      CLAUDE_CODE_SUBAGENT_MODEL:
+      NODE_EXTRA_CA_CERTS:
+      SSL_CERT_FILE:
+      SSL_CERT_DIR:
+      FEISHU_APP_NAME:
+      FEISHU_APP_ID:
+      FEISHU_APP_SECRET:
+      FEISHU_BOT_OPEN_ID:
+      ALLOWED_USERS:
+      ADMIN_USERS:
+      FEISHU_SELECT_EXISTING_APP:
+      WORKSPACE_PROJECT:
+      TASK_TIMEOUT_MS:
+      CANCEL_GRACE_MS:
+      TASK_REPLY_MODE:
+      TASK_BACKGROUND_NOTICE_MS:
+      SESSION_IDLE_TIMEOUT_MS:
+      QUEUE_PER_SESSION_LIMIT:
+      FEISHU_DISCONNECT_LIMIT_MS:
+      DATA_RETENTION_MS:
+      CLAUDE_RUNTIME_CONFIG:
       TZ: ${TZ:-Asia/Shanghai}
       npm_config_registry: ${NPM_REGISTRY:-https://registry.npmmirror.com}
-      ANTHROPIC_BASE_URL: ${ANTHROPIC_BASE_URL:-}
-      ANTHROPIC_AUTH_TOKEN: ${ANTHROPIC_AUTH_TOKEN:-}
-      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
-      ANTHROPIC_MODEL: ${ANTHROPIC_MODEL:-}
-      ANTHROPIC_DEFAULT_SONNET_MODEL: ${ANTHROPIC_DEFAULT_SONNET_MODEL:-}
-      ANTHROPIC_DEFAULT_OPUS_MODEL: ${ANTHROPIC_DEFAULT_OPUS_MODEL:-}
-      ANTHROPIC_DEFAULT_HAIKU_MODEL: ${ANTHROPIC_DEFAULT_HAIKU_MODEL:-}
-      ANTHROPIC_DEFAULT_FABLE_MODEL: ${ANTHROPIC_DEFAULT_FABLE_MODEL:-}
-      CLAUDE_CODE_SUBAGENT_MODEL: ${CLAUDE_CODE_SUBAGENT_MODEL:-}
-      # Custom CA for gateways with private certificates; blank means unset.
-      # Paths must exist inside the container (mount the CA file into the volume).
-      NODE_EXTRA_CA_CERTS: ${NODE_EXTRA_CA_CERTS:-}
-      SSL_CERT_FILE: ${SSL_CERT_FILE:-}
-      SSL_CERT_DIR: ${SSL_CERT_DIR:-}
+    init: true
+    restart: unless-stopped
     volumes:
       - agent-data:/data
     security_opt:
