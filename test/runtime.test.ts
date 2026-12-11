@@ -94,6 +94,7 @@ test('stop shares cleanup and resets across two lifecycles', async () => {
     assert.equal(rt.stop(), first);
     await first;
     assert.equal(rt.process, undefined);
+    assert.equal(rt.lastStopLeftover, 0);
   }
 });
 
@@ -401,6 +402,7 @@ test('members still present after SIGKILL do not fail the cleanup and are report
   assert.deepEqual(rt.signals, ['SIGTERM', 'SIGKILL']);
   assert.equal(rt.process, undefined);
   assert.deepEqual(reported, [{ pids: [7, 9], states: 'DS', names: ['claude'] }]);
+  assert.equal(rt.lastStopLeftover, 2);
 });
 
 test('Linux lists live process-group members from /proc', { skip: process.platform !== 'linux' }, async () => {

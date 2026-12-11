@@ -115,6 +115,8 @@ export class AcpRuntime implements Runtime {
   private embedded = false;
   private lifetime = new AbortController();
   private options: RuntimeOptions;
+  /** 最近一次 stop() 清理后仍残留的进程数；SIGKILL 后仍有成员时在 terminate 里记数。 */
+  lastStopLeftover: number | undefined = undefined;
   private closeSession?: string;
   private closeSupported = false;
   private prompting = false;
@@ -508,6 +510,7 @@ export class AcpRuntime implements Runtime {
     this.background = undefined; this.backgroundActivity = undefined; this.backgroundSummary = undefined;
     this.prompting = false;
     this.connection = undefined; this.readySession = undefined;
+    this.lastStopLeftover = 0;
     if (!child && !connection) return Promise.resolve();
     const cleanup = Promise.resolve().then(async () => {
       if (connection && closeSession && !connection.signal.aborted) {
@@ -580,8 +583,10 @@ export class AcpRuntime implements Runtime {
     this.signalProcess(child, 'SIGKILL');
     if (await waitUntilGone(this.terminationTimeoutMs)) return;
     // SIGKILL 已送达：剩下的成员已收到致命信号，不会再执行代码。只记录，不阻塞工作区交接。
-    this.options.onLeftover?.(groupLeftover(this.useProcessGroups
+    const leftover = groupLeftover(this.useProcessGroups
       ? this.groupMembers(child.pid) ?? []
-      : [{ pid: child.pid, state: '?', name: '' }]));
+      : [{ pid: child.pid, state: '?', name: '' }]);
+    this.lastStopLeftover = leftover.pids.length;
+    this.options.onLeftover?.(leftover);
   }
 }

@@ -457,6 +457,9 @@ export class Bridge {
     let timedOut = false;
     let promptStarted = false;
     let backgroundWaited = false;
+    // 最后一轮的 stopReason 与进程清理结果；finally 的 Task finished 日志要读，必须声明在 try 外。
+    let reason: string | undefined;
+    let cleanup = 'clean';
     // 累计 token 用量与最近一次上下文/费用快照；任务结束时落库（W8）。
     const usage = { inputTokens: 0, cachedInputTokens: 0, cachedWriteTokens: 0, outputTokens: 0 };
     let context: { used: number; size: number; costUsd?: number } | undefined;
@@ -573,7 +576,6 @@ export class Bridge {
       if (a.cancelled) throw new Error('cancelled');
       featureRun.attach(a.session);
       promptStarted = true;
-      let reason: string;
       let input = { message: m, attachments };
       for (;;) {
         a.opening.signal.throwIfAborted();
@@ -637,8 +639,11 @@ export class Bridge {
         // ACP v1 prompt completion does not guarantee background work is quiescent.
         // Close this task's process before handing off; the persisted session restores context.
         await this.stopRuntime(a);
+        const leftover = this.runtime.lastStopLeftover ?? 0;
+        if (leftover > 0) cleanup = `leftover:${leftover}`;
       } catch (error) {
         this.fatal(error, 'cleanup', id);
+        cleanup = `failed:${errorFacts(error).errorCode ?? 'unknown'}`;
         status = TaskState.Failed;
         result += '\n\n运行进程清理失败，服务已停止接收新任务，请检查服务。';
       }
@@ -675,7 +680,8 @@ export class Bridge {
       } finally {
         if (this.channel.forgetTask) await this.deliver(async () => { await this.channel.forgetTask!(m, id); }, false, TaskLimits.FeedbackTimeoutMs);
         await feedback?.dispose();
-        this.log.info({ task: id, status }, 'Task finished');
+        this.log.info({ task: id, status, durationMs: Date.now() - a.startedAt, cleanup,
+          ...(typeof reason === 'string' ? { stopReason: reason } : {}) }, 'Task finished');
         this.delivering.delete(a);
         done();
       }

@@ -106,6 +106,8 @@ export interface Runtime {
   prompt(session: string, text: string, attachments?: PromptAttachment[]): Promise<string>;
   /** 通知 Agent 取消当前执行；不等待确认，超时由 stop() 强制清理兜底。 */
   cancel(session: string): Promise<void>;
+  /** 最近一次 stop() 清理后仍残留的进程数（SIGKILL 后）；0 表示干净。测试替身可不实现。 */
+  readonly lastStopLeftover?: number;
   /** 终止 Adapter 及其进程组；可重入，清理失败时保留句柄供再次调用。 */
   stop(): Promise<void>;
 }
