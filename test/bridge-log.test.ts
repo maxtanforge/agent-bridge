@@ -144,3 +144,59 @@ test('a forced cancellation still stops the runtime instead of releasing it', as
     assert.equal(stops, 1); assert.equal(releases, 0);
   } finally { await b.stop(); db.close(); }
 });
+
+const life = (prompt: () => Promise<string>, extra: Partial<Runtime> = {}) => {
+  const counts = { stops: 0, keeps: 0, releases: 0 };
+  const runtime: Runtime = { async open() { return 's'; }, prompt, async cancel() {}, async stop() { counts.stops++; },
+    async release() { counts.releases++; return { leftover: 0, resident: true }; },
+    async keep() { counts.keeps++; return { leftover: 0, resident: true, live: true }; }, ...extra };
+  return { runtime, counts };
+};
+test('a completed task keeps its session for the next task', async () => {
+  const { entries, log } = captureAll(); const { runtime, counts } = life(async () => 'end_turn', { lastOpenLive: true });
+  const db = new Store(':memory:');
+  const b = new Bridge(db, runtime, { async send() {} }, options, log as never);
+  try {
+    await b.handle(m);
+    assert.deepEqual(counts, { stops: 0, keeps: 1, releases: 0 });
+    const finished = entries.find(e => e.msg === 'Task finished')!;
+    assert.equal(finished.kept, true); assert.equal(finished.released, true);
+    assert.equal(entries.find(e => e.msg === 'Adapter session opened')!.live, true);
+  } finally { await b.stop(); db.close(); }
+});
+test('a failed task releases its session instead of keeping it', async () => {
+  const { entries, log } = captureAll(); const { runtime, counts } = life(async () => 'error');
+  const db = new Store(':memory:');
+  const b = new Bridge(db, runtime, { async send() {} }, options, log as never);
+  try {
+    await b.handle(m);
+    assert.deepEqual(counts, { stops: 0, keeps: 0, releases: 1 });
+    assert.equal(entries.find(e => e.msg === 'Task finished')!.kept, false);
+  } finally { await b.stop(); db.close(); }
+});
+const withUsage = (extra: Partial<Runtime> = {}): Runtime => ({
+  async open(_old, _text, _permission, _signal, hooks) {
+    hooks?.onEvent?.({ type: 'update', update: { sessionUpdate: 'usage_update', used: 10, size: 100, cost: { amount: 1.1, currency: 'USD' } } });
+    return 's';
+  },
+  async prompt() { return 'end_turn'; }, async cancel() {}, async stop() {},
+  async release() { return { leftover: 0, resident: true }; },
+  async keep() { return { leftover: 0, resident: true, live: true }; }, ...extra,
+});
+test('cost is recorded as the difference from the kept session’s baseline', async () => {
+  const db = new Store(':memory:');
+  const b = new Bridge(db, withUsage({ costBaseline: 0.66 }), { async send() {} }, options, pino({ enabled: false }));
+  try {
+    await b.handle(m);
+    const saved = db.lastUsage(b.key(m as never))!;
+    assert.ok(saved.costUsd !== undefined && Math.abs(saved.costUsd - 0.44) < 1e-9);
+  } finally { await b.stop(); db.close(); }
+});
+test('cost without a baseline is recorded as reported', async () => {
+  const db = new Store(':memory:');
+  const b = new Bridge(db, withUsage(), { async send() {} }, options, pino({ enabled: false }));
+  try {
+    await b.handle(m);
+    assert.equal(db.lastUsage(b.key(m as never))!.costUsd, 1.1);
+  } finally { await b.stop(); db.close(); }
+});

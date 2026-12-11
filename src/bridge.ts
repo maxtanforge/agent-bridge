@@ -3,7 +3,7 @@ import { basename, resolve as resolvePath, sep } from 'node:path';
 import { readFileSync, realpathSync, statSync } from 'node:fs';
 import { pino } from 'pino';
 import type { Store } from './store.ts';
-import type { Channel, Inbound, Runtime, TaskReply } from './types.ts';
+import type { Channel, Inbound, ReleaseResult, Runtime, TaskReply } from './types.ts';
 import { bounded } from './timeout.ts';
 import { errorFacts, type DiagnosticLogger, type LogStage } from './diagnostics.ts';
 import { isRetryableDelivery } from './delivery-error.ts';
@@ -463,6 +463,8 @@ export class Bridge {
     let reason: string | undefined;
     let cleanup = 'clean';
     let released = false;
+    let kept = false;
+    let costBaseline: number | undefined;
     // 累计 token 用量与最近一次上下文/费用快照；任务结束时落库（W8）。
     const usage = { inputTokens: 0, cachedInputTokens: 0, cachedWriteTokens: 0, outputTokens: 0 };
     let context: { used: number; size: number; costUsd?: number } | undefined;
@@ -580,7 +582,9 @@ export class Bridge {
         },
       });
       // 会话建立耗时与是否复用常驻 Adapter：衡量常驻收益、验收容器行为的依据。
-      this.log.info({ task: id, stage: 'adapter-open', ms: Date.now() - openStarted, resident: this.runtime.lastOpenResident === true }, 'Adapter session opened');
+      this.log.info({ task: id, stage: 'adapter-open', ms: Date.now() - openStarted, resident: this.runtime.lastOpenResident === true,
+        live: this.runtime.lastOpenLive === true }, 'Adapter session opened');
+      costBaseline = this.runtime.costBaseline;
       if (a.cancelled) throw new Error('cancelled');
       if (old && old !== a.session) throw new SessionRestoreError(old);
       this.db.saveSession(this.key(m), a.session, this.options.adapterVersion);
@@ -650,7 +654,7 @@ export class Bridge {
         // ACP v1 prompt completion does not guarantee background work is quiescent.
         // Close this task's session before handing off; the adapter process stays for the next
         // task and the persisted session restores context. A forced stop already under way wins.
-        ({ cleanup, released } = await this.finishRuntime(a));
+        ({ cleanup, released, kept } = await this.finishRuntime(a, status === TaskState.Completed));
       } catch (error) {
         this.fatal(error, 'cleanup', id);
         cleanup = `failed:${errorFacts(error).errorCode ?? 'unknown'}`;
@@ -659,7 +663,11 @@ export class Bridge {
       }
       const changes = featureRun?.state.changeSummary();
       if (changes) result += `\n\n${changes}`;
-      // cost 是 Adapter 进程内的累计值；当前每个任务独立进程，等于本任务费用（W6 复用开启后需改为差值）。
+      // cost 是 Adapter 在同一进程内的累计读数。任务复用了保留的活会话时按差值记本任务费用
+      // （会话打开期间模型侧的自主活动因此计入同一绑定的下一任务）；没有基线时按读数原值记录。
+      if (costBaseline !== undefined && context && context.costUsd !== undefined && context.costUsd >= costBaseline) {
+        context = { ...context, costUsd: Math.round((context.costUsd - costBaseline) * 1e6) / 1e6 };
+      }
       if (usage.inputTokens || usage.outputTokens || usage.cachedInputTokens || usage.cachedWriteTokens || context) {
         try { this.db.recordUsage(id, { ...usage, ...(context ? { contextUsed: context.used, contextSize: context.size, costUsd: context.costUsd } : {}) }); }
         catch (error) { this.report(error, 'record-usage', id); }
@@ -690,7 +698,7 @@ export class Bridge {
       } finally {
         if (this.channel.forgetTask) await this.deliver(async () => { await this.channel.forgetTask!(m, id); }, false, TaskLimits.FeedbackTimeoutMs);
         await feedback?.dispose();
-        this.log.info({ task: id, status, durationMs: Date.now() - a.startedAt, cleanup, released,
+        this.log.info({ task: id, status, durationMs: Date.now() - a.startedAt, cleanup, released, kept,
           ...(typeof reason === 'string' ? { stopReason: reason } : {}) }, 'Task finished');
         this.delivering.delete(a);
         done();
@@ -716,14 +724,19 @@ export class Bridge {
   private stopRuntime(task: Active) {
     return task.runtimeCleanup ??= Promise.resolve().then(() => this.runtime.stop());
   }
-  /** 任务级收尾：能只关会话就保留 Adapter；强制终止已在进行、或运行时不支持 release 时沿用完整停止。 */
-  private async finishRuntime(a: Active): Promise<{ cleanup: string; released: boolean }> {
+  /** 任务级收尾：正常完成的任务保留会话与 Adapter；其余只关会话；强制终止已在进行或运行时不支持时沿用完整停止。 */
+  private async finishRuntime(a: Active, keepSession: boolean): Promise<{ cleanup: string; released: boolean; kept: boolean }> {
+    const cleanupOf = ({ leftover }: ReleaseResult) => leftover > 0 ? `leftover:${leftover}` : 'clean';
     if (a.runtimeCleanup || !this.runtime.release) {
       await this.stopRuntime(a);
-      return { cleanup: this.runtime.lastStopLeftover ? `leftover:${this.runtime.lastStopLeftover}` : 'clean', released: false };
+      return { cleanup: this.runtime.lastStopLeftover ? `leftover:${this.runtime.lastStopLeftover}` : 'clean', released: false, kept: false };
     }
-    const { leftover, resident } = await this.runtime.release();
-    return { cleanup: leftover > 0 ? `leftover:${leftover}` : 'clean', released: resident };
+    if (keepSession && this.runtime.keep) {
+      const result = await this.runtime.keep();
+      return { cleanup: cleanupOf(result), released: result.resident, kept: result.live === true };
+    }
+    const result = await this.runtime.release();
+    return { cleanup: cleanupOf(result), released: result.resident, kept: false };
   }
   /** 取消当前任务：置取消标记、中止启动、通知 Agent；宽限后仍未结束则强制停止进程。
    *  重复调用共享同一轮清理。 */
