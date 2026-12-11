@@ -201,9 +201,9 @@ flowchart TD
 7. 收到 end_turn 后，如果本轮有已跟踪的 Claude 后台任务，继续消费事件直到后台终态和会话空闲；后台工作在空闲后静默结束时，5 秒宽限内没有后续汇总即按已收到的终态收敛。成功标记 completed；取消响应标记 cancelled，后台任务失败或停止、达到执行或输出限制、模型拒绝、未知结束原因及执行异常标记 failed；Adapter 以 end_turn 附带 AIR 结构化失败时，按失败类别（登录状态异常、用量限制、上下文耗尽等）呈现原始说明。非正常结束保留部分输出并附原因，供 /result 取回。所有终态均等待运行进程清理。无法向运行进程发信号时停止接受新消息，并保留进程句柄以便再次清理；SIGKILL 已发出后的残留只记录，不阻塞工作区交接。
 8. 执行结束后，先清理 Adapter；随后在同一事务中保存终态与最终文本，刷新会话时间并释放工作区。同步将队首 queued 改为 running 并设置 active，保持 FIFO。入队回执与执行并行，最终回复等待本任务的回执及在途进度消息。不同任务的飞书回复可并行投递。队列启动落库或进程清理失败时停止调度并中断剩余队列。Bridge 通知入口停止服务并以非零状态退出，由部署环境重启实例。
 
-所有任务结束时先关闭 Adapter 再交接工作区。运行时订阅 Claude 后台任务及空闲事件，等待本轮后台工作和后续汇总结束后再清理。跨任务使用独立进程，隔离迟到事件并约束执行时限。若协商支持 session/close，先有界请求关闭再终止进程；未纳入 Claude 跟踪的进程可能随之终止。全局闲置满 SESSION_IDLE_TIMEOUT_MS 的清理保留为兜底，新任务等待已开始的闲置清理完成。stdout 用于 ACP，stderr 消费但不写业务日志。普通启动协议请求上限三十秒。
+所有任务结束时先关闭会话再交接工作区。运行时订阅 Claude 后台任务及空闲事件，等待本轮后台工作和后续汇总结束后再清理。Adapter 进程跨任务常驻：任务结束协商 session/close（上限 1 秒），成功后进程保留给下一任务，下一任务在同一进程上新建或恢复会话。未协商 close、连接已断、close 失败或超时，或 Linux 上限时 5 秒后进程组里除 Adapter 外仍有会运行的成员，都退回完整终止，回退本身不停服。强制取消（宽限超时）、闲置回收和停机直接走完整终止。每个任务仍开自己的会话，任务之间到达的通知找不到活跃的 run。常驻 Adapter 满 SESSION_IDLE_TIMEOUT_MS 被回收，新任务等待已开始的闲置清理完成。stdout 用于 ACP，stderr 消费但不写业务日志。普通启动协议请求上限三十秒。
 
-会话映射保存 last_used_at；闲置不删除，过期绑定随 DATA_RETENTION_MS 在启动清理时删除，四小时仅为空闲资源清理兜底。/new 显式删除映射，/resume 选择本人历史，旧版无活动时间映射仍需显式恢复。查询和回执不刷新资源闲置计时。管理命令在任务接纳前处理，队列满仍可使用；本人有未完成任务时不能 /new。
+会话映射保存 last_used_at；闲置不删除，过期绑定随 DATA_RETENTION_MS 在启动清理时删除，四小时是常驻 Adapter 的空闲回收期限，会话绑定不受影响。/new 显式删除映射，/resume 选择本人历史，旧版无活动时间映射仍需显式恢复。查询和回执不刷新资源闲置计时。管理命令在任务接纳前处理，队列满仍可使用；本人有未完成任务时不能 /new。
 
 TASK_TIMEOUT_MS 默认两小时、最大二十四小时，覆盖初始化、本轮后台任务、后续汇总及补充引起的后续 prompt。正文、补充和用户回答均不延长时限；没有独立的文字静默取消计时器。独立任务 FIFO 排队时间不计入执行时限。队列和补充均不跨服务重启自动重放。
 
@@ -243,6 +243,8 @@ new/resume/load 均传入 _meta.claudeCode.options.allowDangerouslySkipPermissio
 /cancel 和任务超时设置取消标记、中止正在进行的 open；已获得 session ID 时发送 ACP cancel。即使 Agent 正常返回 cancelled，也会执行 stop。超过 CANCEL_GRACE_MS 后仍未完成执行则强制 stop。
 
 stop/open 等待同一轮清理 Promise；空 stop 不缓存结果，清理结束或失败后重置 Promise。只有清理成功才清空进程句柄，防止失败后无法再次终止旧进程。
+
+完整终止在以下情况发生：强制取消的宽限超时、闲置回收、停机、`open()` 失败，以及会话级收尾的回退。序列如下。
 
 先关闭 Adapter 的标准输入，最多等待 2.5 秒：stdin EOF 让 Adapter 正常退出；session/close 已结束 CLI 的输入。Adapter 存活期间 SDK 在 EOF 后先等 2 秒才向 CLI 发信号，这段时间只等待、不抢先向整个进程组发信号；Adapter 退出时，SDK 的退出钩子会向仍在运行的 CLI 发 SIGTERM。POSIX 启动独立进程组，存活以进程组内是否还有会运行的成员为准：Linux 读取 /proc，僵尸和已退出的进程不算存活，结果因此不依赖 PID 1 何时回收；其它 POSIX 回退到 kill(-pgid, 0)。组长退出不代表进程组消失。组仍存活时发送 SIGTERM，最多等待 1.5 秒；仍存活则 SIGKILL，再最多等待 1.5 秒。信号操作仅忽略 ESRCH，其他错误传播并停止服务。SIGKILL 发出后仍有成员的视为清理完成：它们已收到致命信号，不会再执行代码，Bridge 以 runtime-cleanup 阶段记录其 pid、状态和进程名。Windows 使用相同的有界等待确认 Adapter 主进程退出，但不保证其工具子进程被终止。
 
@@ -289,7 +291,7 @@ CardKit 创建或正文更新失败，或卡片引用发送被 API 明确永久�
 | TASK_TIMEOUT_MS | 默认 7,200,000（2 小时）；范围 1,000–86,400,000；可通过环境变量覆盖 |
 | TASK_REPLY_MODE | 默认 stream：短暂 Typing、ACP 活动与正文流式卡片；auto 兼容短任务直接返回、长任务通知一次；background 始终先回执 |
 | TASK_BACKGROUND_NOTICE_MS | stream 可见反馈兜底和终态提醒阈值 / auto 通知延迟，默认 5000；可设 10000，范围 1000–60000；从实际执行开始计时 |
-| SESSION_IDLE_TIMEOUT_MS | 默认 14400000（4 小时）；范围 60000–604800000；全局空闲资源清理兜底，ACP v1 任务结束即回收进程，保留会话绑定 |
+| SESSION_IDLE_TIMEOUT_MS | 默认 14400000（4 小时）；范围 60000–604800000；常驻 Adapter 的空闲回收期限，任务结束只关会话，满期限回收进程，保留会话绑定 |
 | CLAUDE_RUNTIME_CONFIG | 可选 JSON 文件路径，支持 mcpServers/maxTurns/maxBudgetUsd；相对工作区解析；不回显凭据 |
 | CANCEL_GRACE_MS | 默认 5,000；范围 100–30,000 |
 | QUEUE_PER_SESSION_LIMIT | 单会话等待队列上限，默认 5；范围 1–20；超出时本条不接收且消费去重键 |
@@ -338,6 +340,7 @@ Agent 子进程仅获得运行所需的系统路径、临时目录、HOME/USERPR
 | 路径、事务、持久化与保留期清理 | [core.test.ts](../test/core.test.ts)、[retention.test.ts](../test/retention.test.ts) |
 | 鉴权、互斥、取消、结果重试与取回 | [bridge.test.ts](../test/bridge.test.ts) |
 | FIFO 队列、自动回复时机、4 小时闲置回收 | [queue.test.ts](../test/queue.test.ts)、[background-reply.test.ts](../test/background-reply.test.ts)、[session-idle.test.ts](../test/session-idle.test.ts) |
+| 常驻 Adapter、会话级收尾与回退 | [runtime-lifecycle.test.ts](../test/runtime-lifecycle.test.ts)、[adapter-lifecycle.test.ts](../test/adapter-lifecycle.test.ts) |
 | ACP 活动与等待回答反馈、5 秒兜底、迟到事件、Typing 清理和落盘失败保护 | [acp-feedback.test.ts](../test/acp-feedback.test.ts)、[task-feedback.test.ts](../test/task-feedback.test.ts) |
 | 后台任务终态收敛、空闲宽限与补充缓冲 | [claude-background.test.ts](../test/claude-background.test.ts)、[conversation-inputs.test.ts](../test/conversation-inputs.test.ts) |
 | 原生命令、事件投影、交互问题和配置 | [native-commands.test.ts](../test/native-commands.test.ts)、[agent-state.test.ts](../test/agent-state.test.ts)、[interactions.test.ts](../test/interactions.test.ts)、[runtime-config.test.ts](../test/runtime-config.test.ts) |
