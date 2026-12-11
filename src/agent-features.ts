@@ -132,11 +132,14 @@ export class AgentFeatures {
           + '\n\n/resume <序号>、会话 ID 或其前缀（至少 8 位）选择下次恢复；仅列最近 20 项。'
           : '当前会话没有可恢复的历史记录。'); break;
       }
-      case 'resume':
+      case 'resume': {
         if (this.ports.busy(key)) { await reply('当前会话有执行中或排队任务，请完成或取消后切换。'); break; }
-        if (this.db.resumeSession(key, argument, this.ports.adapterVersion) === 'ok') { this.clear(key); await reply('已选择历史会话，下次任务恢复；恢复失败会保留上下文绑定并停止执行，可重试或用 /new 新开会话。'); }
+        const outcome = this.db.resumeSession(key, argument, this.ports.adapterVersion);
+        if (outcome === 'ok') { this.clear(key); await reply('已选择历史会话，下次任务恢复；恢复失败会保留上下文绑定并停止执行，可重试或用 /new 新开会话。'); }
+        else if (outcome === 'stale') await reply('该会话创建于版本升级之前，无法恢复；发送 /new 开始新会话。');
         else await reply('会话不存在、编号越界或前缀不唯一；/sessions 查看当前列表。');
         break;
+      }
       case 'mode': case 'model': case 'effort': {
         if (!argument) { await reply(`当前偏好：${JSON.stringify(this.db.preferences(key))}；/config 查看原生可选项。`); break; }
         if (this.ports.busy(key)) { await reply('当前会话有执行中或排队任务，请完成或取消后修改配置。'); break; }

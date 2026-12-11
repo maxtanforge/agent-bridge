@@ -582,3 +582,28 @@ test('/tasks lists recent tasks and /retry reruns a failed prompt as a new task'
     assert.deepEqual(prompts, ['帮我发布', '帮我发布']);
   } finally { await f.close(); }
 });
+
+test('/resume of a pre-upgrade session refuses with a clear message and binds nothing', async () => {
+  const f = fixture();
+  try {
+    const key = f.bridge.key(message);
+    f.db.saveSession(key, 'acp-old', 'old-version');
+    f.db.forget(key); // 只留旧版本的 history 行
+    await f.command('/resume acp-old');
+    assert.equal(f.sent.some(text => /版本|升级/.test(text)), true, 'refusal names the version boundary');
+    assert.equal(f.sent.some(text => text.includes('已选择历史会话')), false);
+    assert.equal(f.db.session(key), undefined); // 拒绝时不建绑定
+  } finally { await f.close(); }
+});
+
+test('/resume within the same version keeps the existing success message', async () => {
+  const f = fixture();
+  try {
+    const key = f.bridge.key(message);
+    f.db.saveSession(key, 'acp-1', 'v');
+    f.db.forget(key);
+    await f.command('/resume acp-1');
+    assert.equal(f.sent.some(text => text.includes('已选择历史会话')), true);
+    assert.equal(f.db.session(key)!.acp, 'acp-1');
+  } finally { await f.close(); }
+});
