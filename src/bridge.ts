@@ -477,7 +477,7 @@ export class Bridge {
     };
     let status: TaskReply['state'] = TaskState.Failed; let result = '任务未正常完成。';
     let featureRun: ReturnType<AgentFeatures['begin']> | undefined;
-    this.log.info({ task: id, stage: TaskState.Running }, 'Task started');
+    this.log.info({ task: id, stage: 'running' }, 'Task started');
     // ── 执行：恢复或新建会话 → 免审批模式 → prompt 与已确认未投递的补充 ──
     try {
       await this.idleCleanup;
