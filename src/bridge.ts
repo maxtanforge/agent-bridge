@@ -489,7 +489,12 @@ export class Bridge {
       const attachments = m.attachment ? await bounded(this.channel.prepare!(m,
         AbortSignal.any([a.opening.signal, AbortSignal.timeout(30000)])), 30000) : undefined;
       a.opening.signal.throwIfAborted();
-      const old = this.db.session(this.key(m))?.acp;
+      const binding = this.db.session(this.key(m));
+      if (binding && binding.acpVersion !== this.options.adapterVersion) {
+        this.log.warn({ task: id, stage: 'version-reset', from: binding.acpVersion ?? null, to: this.options.adapterVersion }, 'Adapter version changed; starting a fresh session');
+        this.db.forget(this.key(m));
+      }
+      const old = binding && binding.acpVersion === this.options.adapterVersion ? binding.acp : undefined;
       featureRun = this.features.begin(m, text => {
         activity = text; feedback?.update(snapshot(), activity);
       });

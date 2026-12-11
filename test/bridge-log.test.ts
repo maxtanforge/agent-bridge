@@ -1,5 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import pino from 'pino';
 import { Bridge } from '../src/bridge.ts';
 import { Store } from '../src/store.ts';
 import type { Runtime } from '../src/types.ts';
@@ -53,4 +54,45 @@ test('a leftover-reported cleanup logs leftover:<n>', async () => {
     await b.handle(m);
     assert.equal(entries[0].cleanup, 'leftover:2');
   } finally { await b.stop(); db.close(); }
+});
+
+const versionKey = JSON.stringify(['feishu', m.account, m.chat, m.thread, m.user, 'w']);
+const versionLog = () => { const entries: Record<string, unknown>[] = [];
+  return { entries, log: { info: () => {}, warn: (f: Record<string, unknown>) => entries.push(f), error: () => {} } }; };
+
+test('a version-mismatched binding resets to a fresh session with a version-reset log', async () => {
+  const { entries, log } = versionLog();
+  const db = new Store(':memory:');
+  db.saveSession(versionKey, 'acp-old', '0.114.0');
+  let openedWith: string | undefined; let openedCount = 0;
+  const runtime: Runtime = { async open(old) { openedCount++; openedWith = old; return 'acp-new'; },
+    async prompt() { return 'end_turn'; }, async cancel() {}, async stop() {} };
+  const b = new Bridge(db, runtime, { async send() {} }, { ...options, adapterVersion: '0.115.1' }, log as never);
+  try {
+    await b.handle(m);
+    assert.equal(openedCount, 1);
+    assert.equal(openedWith, undefined); // 不 resume
+    const reset = entries.filter(e => e.stage === 'version-reset');
+    assert.equal(reset.length, 1);
+    assert.equal(db.session(versionKey)!.acp, 'acp-new'); // 新绑定带新版本
+    assert.equal(db.session(versionKey)!.acpVersion, '0.115.1');
+  } finally { await b.stop(); db.close(); }
+});
+test('a version-matched binding resumes exactly as before', async () => {
+  const db = new Store(':memory:');
+  db.saveSession(versionKey, 'acp-old', '0.115.1');
+  let openedWith: string | undefined;
+  const runtime: Runtime = { async open(old) { openedWith = old; return 'acp-old'; }, async prompt() { return 'end_turn'; }, async cancel() {}, async stop() {} };
+  const b = new Bridge(db, runtime, { async send() {} }, { ...options, adapterVersion: '0.115.1' }, pino({ enabled: false }));
+  try { await b.handle(m); assert.equal(openedWith, 'acp-old'); }
+  finally { await b.stop(); db.close(); }
+});
+test('an unreadable adapter version (unknown) behaves as a mismatch', async () => {
+  const db = new Store(':memory:');
+  db.saveSession(versionKey, 'acp-old', '0.114.0');
+  let openedWith: string | undefined;
+  const runtime: Runtime = { async open(old) { openedWith = old; return 'acp-new'; }, async prompt() { return 'end_turn'; }, async cancel() {}, async stop() {} };
+  const b = new Bridge(db, runtime, { async send() {} }, { ...options, adapterVersion: 'unknown' }, pino({ enabled: false }));
+  try { await b.handle(m); assert.equal(openedWith, undefined); }
+  finally { await b.stop(); db.close(); }
 });
